@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { DOC_LINKS, RELEASE_INFO } from '../data/siteContent';
+import { CHROME_EXTENSION_INFO, DOC_LINKS, RELEASE_INFO } from '../data/siteContent';
 
 const baseUrl = import.meta.env.BASE_URL;
 </script>
@@ -14,12 +14,37 @@ const baseUrl = import.meta.env.BASE_URL;
         </a>
         <p class="footer-tagline">Two languages. One experience.</p>
         <p class="footer-meta">
-          Stremio Addon {{ RELEASE_INFO.tag }} · Software local-first sem telemetria e sem contas.
+          Chrome Extension v{{ CHROME_EXTENSION_INFO.version }} (CWS · testers) · Stremio Addon
+          {{ RELEASE_INFO.tag }} (GA) · Software local-first sem telemetria.
         </p>
       </div>
 
-      <nav class="footer-col" aria-label="Documentação">
-        <h3 class="footer-heading">Documentação</h3>
+      <nav class="footer-col" aria-label="Chrome Extension">
+        <h3 class="footer-heading">Chrome Extension (v{{ CHROME_EXTENSION_INFO.version }})</h3>
+        <ul>
+          <li>
+            <a :href="DOC_LINKS.chromeUserGuide" target="_blank" rel="noopener noreferrer">
+              Guia do Usuário
+            </a>
+          </li>
+          <li>
+            <a :href="DOC_LINKS.chromeFaq" target="_blank" rel="noopener noreferrer">
+              FAQ da Extensão
+            </a>
+          </li>
+          <li>
+            <a :href="DOC_LINKS.chromeCompatibility" target="_blank" rel="noopener noreferrer">
+              Matriz de Compatibilidade
+            </a>
+          </li>
+          <li>
+            <a :href="`${baseUrl}privacy-policy/`">Política de Privacidade</a>
+          </li>
+        </ul>
+      </nav>
+
+      <nav class="footer-col" aria-label="Stremio Addon">
+        <h3 class="footer-heading">Stremio Addon ({{ RELEASE_INFO.tag }})</h3>
         <ul>
           <li>
             <a :href="DOC_LINKS.installation" target="_blank" rel="noopener noreferrer">
@@ -38,7 +63,7 @@ const baseUrl = import.meta.env.BASE_URL;
           </li>
           <li>
             <a :href="DOC_LINKS.faq" target="_blank" rel="noopener noreferrer">
-              Perguntas Frequentes (FAQ)
+              FAQ do Stremio Addon
             </a>
           </li>
         </ul>
@@ -93,8 +118,8 @@ const baseUrl = import.meta.env.BASE_URL;
 
 .footer-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
-  gap: 36px;
+  grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr));
+  gap: 32px;
   padding-bottom: 36px;
   border-bottom: 1px solid var(--color-border-subtle);
 }
@@ -128,12 +153,12 @@ const baseUrl = import.meta.env.BASE_URL;
   margin: 0;
   font-size: 0.88rem;
   color: var(--color-text-muted);
-  max-width: 340px;
+  max-width: 320px;
 }
 
 .footer-heading {
   margin: 0 0 12px;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--color-text-muted);
@@ -149,7 +174,7 @@ const baseUrl = import.meta.env.BASE_URL;
 }
 
 .footer-col a {
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   color: var(--color-text-secondary);
 }
 
@@ -167,10 +192,16 @@ const baseUrl = import.meta.env.BASE_URL;
   color: var(--color-text-muted);
 }
 
-@media (max-width: 768px) {
+@media (max-width: 960px) {
+  .footer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 28px;
+  }
+}
+
+@media (max-width: 600px) {
   .footer-grid {
     grid-template-columns: 1fr;
-    gap: 28px;
   }
 }
 </style>

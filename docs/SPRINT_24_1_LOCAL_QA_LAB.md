@@ -1,8 +1,18 @@
 # SubtitleMe — Sprint 24.1: Local QA Lab (Multi-language Native Subtitle Testing)
 
+> **Status final:** **CONCLUÍDA** (atualizada na Sprint 24.1.1 com a consolidação dos resultados manuais)  
 > **Produto alvo de teste:** SubtitleMe Chrome Extension `v1.0.0` (aprovada na CWS / restrita a testers)  
 > **Escopo:** Ambiente local isolado de QA para validação de 3 faixas nativas WebVTT (`pt-BR`, `en`, `es`) em `<video>` HTML5  
 > **Integridade:** Nenhuma alteração em `apps/chrome-extension/`, `apps/stremio-addon/`, `packages/`, `manifest.json`, permissões ou pacotes de release
+
+---
+
+## Resumo Executivo
+
+O **SubtitleMe Local QA Lab** foi implementado em `tools/qa-lab/` com um vídeo HTML5 local de 25 segundos (`qa-sample-25s.webm`) e três faixas WebVTT nativas (`pt-BR`, `en`, `es`).
+
+- **Validação automatizada (`node tests/e2e/qa-lab.mjs`):** **PASS** — ambiente local, carregamento das 3 faixas reais (`6` cues cada) em `video.textTracks`, seleção individual, painel de diagnóstico e integração local com o bundle `content/index.js` aprovados com `0` erros de console/página.
+- **Validação manual (Chrome Stable + Chrome Web Store):** **PASS (7/7 cenários)** — executada manualmente pelo proprietário no **Chrome Stable** utilizando a versão **`v1.0.0` instalada diretamente pela Chrome Web Store**, confirmando detecção do vídeo, detecção das três faixas, exibição bilíngue simultânea nos três pares (`en+pt-BR`, `pt-BR+es`, `en+es`), sincronização e persistência/aparência.
 
 ---
 
@@ -56,19 +66,35 @@ node tests/e2e/qa-lab.mjs
 
 ---
 
-## 4. Cenários de Validação e Tabela de Resultados
+## 4. Cenários de Validação e Resultados Consolidados
 
-> **Separação rigorosa:** A coluna *Automação* registra o que foi efetivamente executado e validado via `node tests/e2e/qa-lab.mjs`. A coluna *Teste Manual (Chrome Stable / CWS)* permanece **Pendente** até execução manual real pelo tester no navegador.
+> **Separação rigorosa de origem:**
+> - **Resultados Automatizados:** executados via `node tests/e2e/qa-lab.mjs` em Chromium/Playwright utilizando o ambiente local e o bundle local `apps/chrome-extension/dist/content/index.js`.
+> - **Resultados Manuais (Chrome Stable / Chrome Web Store):** executados manualmente pelo **proprietário** no **Chrome Stable** com a extensão `v1.0.0` instalada diretamente pela **Chrome Web Store**, e registrados abaixo conforme relato do proprietário (sem geração ou invenção de logs, screenshots ou evidências adicionais).
 
-| Cenário | Descrição | Teste Automatizado (`qa-lab.mjs`) | Teste Manual (Chrome / CWS) | Evidência |
-| :--- | :--- | :--- | :--- | :--- |
-| **QA-01** | Carregamento e reprodução do vídeo local | **PASS** | Pendente | `qa-sample-25s.webm` (`960×540`, `25.0s`, `readyState=4`, `play`/`pause` OK) |
-| **QA-02** | Disponibilidade das 3 faixas (`pt-BR`, `en`, `es`) e cues | **PASS** | Pendente | `video.textTracks.length === 3`; `6` cues reais carregados em cada idioma |
-| **QA-03** | Seleção individual (`pt-BR`, `en`, `es`) | **PASS** | Pendente | Cues ativos distintos confirmados em `t=1.5s`: `[PT-BR 1/6]`, `[EN 1/6]`, `[ES 1/6]` |
-| **QA-04** | Detecção do player e das 3 faixas pelo SubtitleMe | **PASS (local)** | Pendente | `NativeSubtitleObserver` carregou `6` cues nas 3 faixas (`pt-BR`, `en`, `es`) e montou o Shadow DOM |
-| **QA-05** | Exibição simultânea de duas faixas pelo SubtitleMe | **PASS (local EN+PT-BR)** | Pendente | Overlay Shadow DOM exibiu `[EN]` + `[PT-BR]` simultaneamente; seleção manual de `es` no popup pendente de teste manual |
-| **QA-06** | Sincronização em play/pause/seek | **PASS** | Pendente | Seek `00:01` (`1/6`) → `00:10` (`3/6`) → `00:18` (`5/6`) → `00:01` (`1/6`) sincronizado |
-| **QA-07** | Regressão e integridade do pacote aprovado | **PASS** | Pendente | `git status` confirma zero alterações em `apps/chrome-extension/`, `apps/stremio-addon/`, `packages/` e `dist/release/` |
+### 4.1. Validação Manual — Proprietário (Chrome Stable + Extensão instalada via Chrome Web Store)
+
+| Cenário | Descrição (Validação Manual) | Resultado | Origem / Observação |
+| :--- | :--- | :--- | :--- |
+| **QA-01** | Detecção do vídeo | **PASS** | Informado pelo proprietário — execução manual no Chrome Stable (extensão CWS) |
+| **QA-02** | Detecção das três faixas (`pt-BR`, `en`, `es`) | **PASS** | Informado pelo proprietário — execução manual no Chrome Stable (extensão CWS) |
+| **QA-03** | Inglês + português (`en` + `pt-BR`) | **PASS** | Informado pelo proprietário — execução manual no Chrome Stable (extensão CWS) |
+| **QA-04** | Português + espanhol (`pt-BR` + `es`) | **PASS** | Informado pelo proprietário — execução manual no Chrome Stable (extensão CWS) |
+| **QA-05** | Inglês + espanhol (`en` + `es`) | **PASS** | Informado pelo proprietário — execução manual no Chrome Stable (extensão CWS) |
+| **QA-06** | Sincronização (play, pause, avanço e retrocesso) | **PASS** | Informado pelo proprietário — execução manual no Chrome Stable (extensão CWS) |
+| **QA-07** | Persistência e aparência | **PASS** | Informado pelo proprietário — execução manual no Chrome Stable (extensão CWS) |
+
+### 4.2. Validação Automatizada — Ambiente Local (`node tests/e2e/qa-lab.mjs`)
+
+| Cenário Automatizado | Escopo Verificado | Resultado | Evidência Automatizada |
+| :--- | :--- | :--- | :--- |
+| **Env-01 (QA-01)** | Carregamento e reprodução do vídeo local | **PASS** | `qa-sample-25s.webm` (`960×540`, `25.0s`, `readyState=4`, `play`/`pause` OK) |
+| **Env-02 (QA-02)** | Disponibilidade das 3 faixas (`pt-BR`, `en`, `es`) e cues | **PASS** | `video.textTracks.length === 3`; `6` cues reais carregados em cada idioma |
+| **Env-03 (QA-03)** | Seleção individual nativa (`pt-BR`, `en`, `es`) | **PASS** | Cues ativos distintos confirmados em `t=1.5s`: `[PT-BR 1/6]`, `[EN 1/6]`, `[ES 1/6]` |
+| **Ext-04 (QA-04)** | Detecção do player e das 3 faixas (`content/index.js` local) | **PASS** | `NativeSubtitleObserver` carregou `6` cues nas 3 faixas (`pt-BR`, `en`, `es`) e montou o Shadow DOM |
+| **Ext-05 (QA-05)** | Exibição simultânea no Shadow DOM (`en` + `pt-BR` local) | **PASS** | Overlay Shadow DOM exibiu `[EN]` + `[PT-BR]` simultaneamente |
+| **Ext-06 (QA-06)** | Sincronização em play/pause/seek | **PASS** | Seek `00:01` (`1/6`) → `00:10` (`3/6`) → `00:18` (`5/6`) → `00:01` (`1/6`) sincronizado |
+| **Reg-07 (QA-07)** | Integridade dos produtos e pacote aprovado | **PASS** | `git status` confirma zero alterações em `apps/chrome-extension/`, `apps/stremio-addon/`, `packages/` e `dist/release/` |
 
 ---
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SiteHeader from './components/SiteHeader.vue';
 import HeroSection from './components/HeroSection.vue';
+import ProductsSection from './components/ProductsSection.vue';
 import HowItWorks from './components/HowItWorks.vue';
 import FeaturesGrid from './components/FeaturesGrid.vue';
 import InteractiveDemo from './components/InteractiveDemo.vue';
@@ -16,6 +17,7 @@ import SiteFooter from './components/SiteFooter.vue';
   <SiteHeader />
   <main id="conteudo-principal">
     <HeroSection />
+    <ProductsSection />
     <HowItWorks />
     <FeaturesGrid />
     <InteractiveDemo />

@@ -9,16 +9,19 @@ const baseUrl = import.meta.env.BASE_URL;
     <div class="container hero-layout">
       <div class="hero-copy">
         <p class="hero-tagline">Two languages. One experience.</p>
-        <h1 class="hero-title">Legendas bilíngues simultâneas no Stremio Desktop.</h1>
+        <h1 class="hero-title">Assista com duas legendas simultâneas, 100% local.</h1>
         <p class="hero-subtitle">
-          Acompanhe filmes e séries com dois idiomas ao mesmo tempo para treinar escuta, vocabulário
-          e compreensão — rodando 100% localmente em <code class="mono">127.0.0.1</code>, sem contas,
-          sem assinaturas e sem telemetria.
+          Acompanhe filmes, séries e vídeos com dois idiomas ao mesmo tempo para treinar escuta e
+          vocabulário — disponível como <strong>Chrome Extension (v1.0.0)</strong> para players HTML5
+          compatíveis e como <strong>Stremio Addon (v{{ RELEASE_INFO.version }})</strong> para o
+          Stremio Desktop, sem contas e sem telemetria.
         </p>
 
         <div class="hero-actions">
-          <a href="#instalacao" class="btn btn--primary">Instalar v{{ RELEASE_INFO.version }}</a>
-          <a href="#demonstracao" class="btn btn--secondary">Testar demonstração</a>
+          <a href="#produtos" class="btn btn--primary">Conhecer os produtos</a>
+          <a href="#instalacao" class="btn btn--secondary">
+            Instalar Stremio v{{ RELEASE_INFO.version }}
+          </a>
           <a
             :href="DOC_LINKS.repo"
             target="_blank"
@@ -31,16 +34,16 @@ const baseUrl = import.meta.env.BASE_URL;
 
         <dl class="hero-facts" aria-label="Especificações principais">
           <div class="fact-item">
-            <dt>Idiomas</dt>
-            <dd>37 idiomas</dd>
+            <dt>Chrome Extension</dt>
+            <dd>v1.0.0 · CWS (testers)</dd>
           </div>
           <div class="fact-item">
-            <dt>Execução</dt>
-            <dd>100% local (127.0.0.1)</dd>
+            <dt>Stremio Addon</dt>
+            <dd>v{{ RELEASE_INFO.version }} GA · Windows 11</dd>
           </div>
           <div class="fact-item">
-            <dt>Release GA</dt>
-            <dd>v{{ RELEASE_INFO.version }} · Windows 11</dd>
+            <dt>Privacidade</dt>
+            <dd>100% local · Zero telemetria</dd>
           </div>
         </dl>
       </div>
@@ -54,8 +57,8 @@ const baseUrl = import.meta.env.BASE_URL;
           class="hero-image"
         >
         <figcaption class="hero-caption">
-          Duas faixas sincronizadas em uma única legenda para o Stremio Desktop — combinando
-          idiomas com alta legibilidade.
+          Duas faixas sincronizadas simultaneamente — no navegador (players HTML5 compatíveis) ou no
+          Stremio Desktop.
         </figcaption>
       </figure>
     </div>

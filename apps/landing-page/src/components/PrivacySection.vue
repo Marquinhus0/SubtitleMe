@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { DOC_LINKS, PRIVACY_PILLARS } from '../data/siteContent';
+
+const baseUrl = import.meta.env.BASE_URL;
 </script>
 
 <template>
@@ -7,10 +9,13 @@ import { DOC_LINKS, PRIVACY_PILLARS } from '../data/siteContent';
     <div class="container">
       <div class="section-header">
         <span class="section-kicker">Privacidade e segurança</span>
-        <h2 class="section-title">Seus hábitos de visualização ficam no seu computador.</h2>
+        <h2 class="section-title">Processamento local no seu dispositivo, sem telemetria.</h2>
         <p class="section-lead">
-          O SubtitleMe foi projetado desde o primeiro commit como software local-first: sem nuvem
-          proprietária, sem analytics e com proteção rigorosa contra ataques locais.
+          O SubtitleMe adota arquitetura local-first nos dois produtos: na Chrome Extension, preferências
+          ficam em <code class="mono">chrome.storage.local</code>, legendas importadas ficam no
+          <code class="mono">IndexedDB</code> e eventos do player/hostname são lidos apenas em memória
+          enquanto a aba está ativa — sem armazenamento remoto nem envio externo. No Stremio Addon, o
+          Companion opera exclusivamente em <code class="mono">127.0.0.1</code>.
         </p>
       </div>
 
@@ -23,17 +28,22 @@ import { DOC_LINKS, PRIVACY_PILLARS } from '../data/siteContent';
 
       <div class="privacy-note">
         <p>
-          Quer auditar os detalhes técnicos (modelo de ameaças, tokens efêmeros e política de
-          provedores externos)?
+          Consulte a política oficial hospedada da Chrome Extension ou a documentação técnica de
+          segurança do Stremio Addon:
         </p>
-        <a
-          :href="DOC_LINKS.privacy"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="btn btn--secondary btn--sm"
-        >
-          Ler Privacidade e Segurança &rarr;
-        </a>
+        <div class="privacy-actions">
+          <a :href="`${baseUrl}privacy-policy/`" class="btn btn--primary btn--sm">
+            Política de Privacidade (Chrome)
+          </a>
+          <a
+            :href="DOC_LINKS.privacy"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn--secondary btn--sm"
+          >
+            Privacidade e Segurança (Stremio) &rarr;
+          </a>
+        </div>
       </div>
     </div>
   </section>
@@ -81,6 +91,12 @@ import { DOC_LINKS, PRIVACY_PILLARS } from '../data/siteContent';
   margin: 0;
   font-size: 0.94rem;
   color: var(--color-text-secondary);
+}
+
+.privacy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 @media (max-width: 720px) {

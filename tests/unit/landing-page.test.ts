@@ -139,4 +139,19 @@ describe('Sprint 18.2.2 & 18.2.3 — SubtitleMe Landing Page & Donations', () =>
     expect(installHtml).toContain(RELEASE_INFO.sha256);
     expect(installHtml).not.toContain('7f298f2b792615ec8ae476fdf7d8e0ac35fa4ae494d25d945ad74313913261fd');
   });
+
+  it('presents both Chrome Extension v1.0.0 (tester-restricted) and Stremio Addon v1.0.1 without public CWS install CTA', () => {
+    const wrapper = mount(App);
+    const products = wrapper.find('#produtos');
+    expect(products.exists()).toBe(true);
+    expect(products.text()).toContain('SubtitleMe Chrome Extension');
+    expect(products.text()).toContain('SubtitleMe Stremio Addon');
+    expect(products.text()).toContain('restrita a testers');
+    expect(products.text()).toContain('TextTrack');
+    expect(products.html()).not.toContain('chromewebstore.google.com');
+
+    // Direct link to hosted Chrome Extension privacy policy in Privacy section and Footer
+    expect(wrapper.find('#privacidade').html()).toContain('privacy-policy/');
+    expect(wrapper.find('#documentacao').html()).toContain('privacy-policy/');
+  });
 });

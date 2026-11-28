@@ -5,6 +5,7 @@ import { DOC_LINKS } from '../data/siteContent';
 const mobileMenuOpen = ref(false);
 
 const navLinks = [
+  { href: '#produtos', label: 'Produtos' },
   { href: '#como-funciona', label: 'Como funciona' },
   { href: '#funcionalidades', label: 'Funcionalidades' },
   { href: '#demonstracao', label: 'Demonstração' },
