@@ -1,0 +1,25 @@
+WEBVTT
+
+1
+00:00:00.500 --> 00:00:04.000
+[EN 1/6] Welcome to the SubtitleMe Local QA Lab.
+
+2
+00:00:04.500 --> 00:00:08.000
+[EN 2/6] This HTML5 video exposes three independent native subtitle tracks.
+
+3
+00:00:08.500 --> 00:00:12.000
+[EN 3/6] You can follow two languages simultaneously inside your browser.
+
+4
+00:00:12.500 --> 00:00:16.000
+[EN 4/6] Pause, seek forward, or rewind to verify real-time synchronization.
+
+5
+00:00:16.500 --> 00:00:20.000
+[EN 5/6] All subtitle processing runs strictly locally with zero external uploads.
+
+6
+00:00:20.500 --> 00:00:24.500
+[EN 6/6] End of the English native subtitle test sequence.

@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SubtitleMe Local QA Lab</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        --bg: #070b09;
+        --surface: #0b0f0d;
+        --elevated: #111815;
+        --border: #1e2b25;
+        --border-strong: #2d4037;
+        --emerald: #10b981;
+        --mint: #34d399;
+        --text: #eef4f1;
+        --secondary: #b4c4bc;
+        --muted: #8fa399;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        line-height: 1.5;
+      }
+
+      .shell {
+        max-width: 1120px;
+        margin: 0 auto;
+        display: grid;
+        gap: 20px;
+      }
+
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 1.45rem;
+        letter-spacing: -0.02em;
+      }
+
+      .subtitle {
+        margin: 4px 0 0;
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        background: rgba(16, 185, 129, 0.12);
+        color: var(--mint);
+        border: 1px solid rgba(52, 211, 153, 0.34);
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+        gap: 20px;
+        align-items: start;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 18px;
+      }
+
+      .player-shell {
+        position: relative;
+        width: 100%;
+        background: #000;
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+
+      video {
+        display: block;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 16 / 9;
+        background: #050807;
+      }
+
+      .controls-group {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .controls-label {
+        font-size: 0.78rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        width: 100%;
+        margin-top: 6px;
+      }
+
+      button {
+        padding: 7px 13px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--elevated);
+        color: var(--text);
+        font-size: 0.85rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      button:hover {
+        border-color: var(--mint);
+      }
+
+      button.active {
+        background: rgba(16, 185, 129, 0.16);
+        border-color: var(--mint);
+        color: var(--mint);
+      }
+
+      h2 {
+        margin: 0 0 12px;
+        font-size: 1.02rem;
+      }
+
+      .kv-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 16px;
+      }
+
+      .kv {
+        background: var(--elevated);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+
+      .kv-label {
+        font-size: 0.74rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+
+      .kv-value {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.92rem;
+        color: var(--mint);
+        margin-top: 2px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.82rem;
+        margin-bottom: 16px;
+      }
+
+      th,
+      td {
+        text-align: left;
+        padding: 8px 6px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      .event-log {
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px;
+        height: 180px;
+        overflow-y: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.78rem;
+        color: var(--secondary);
+      }
+
+      .event-entry {
+        padding: 2px 0;
+        border-bottom: 1px solid rgba(30, 43, 37, 0.45);
+      }
+
+      @media (max-width: 900px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <div>
+          <h1>SubtitleMe Local QA Lab</h1>
+          <p class="subtitle">
+            Ambiente local controlado para testes de faixas nativas HTML5 (&lt;track&gt; / video.textTracks)
+          </p>
+        </div>
+        <span class="badge">Local Only · 127.0.0.1 · 3 faixas WebVTT</span>
+      </header>
+
+      <div class="grid">
+        <section class="card" aria-label="Player de vídeo HTML5">
+          <h2>Player HTML5 Real (25s · pt-BR / en / es)</h2>
+          <div id="qa-player-container" class="player-shell">
+            <video
+              id="qa-video"
+              src="./media/qa-sample-25s.webm"
+              controls
+              playsinline
+              preload="auto"
+              width="960"
+              height="540"
+            >
+              <track
+                id="track-pt-br"
+                kind="subtitles"
+                srclang="pt-BR"
+                label="Português (Brasil)"
+                src="./subtitles/pt-BR.vtt"
+                default
+              />
+              <track
+                id="track-en"
+                kind="subtitles"
+                srclang="en"
+                label="English"
+                src="./subtitles/en.vtt"
+              />
+              <track
+                id="track-es"
+                kind="subtitles"
+                srclang="es"
+                label="Español"
+                src="./subtitles/es.vtt"
+              />
+            </video>
+          </div>
+
+          <div class="controls-group" role="group" aria-label="Controles de reprodução">
+            <span class="controls-label">Reprodução e Sincronização (QA-01 / QA-06)</span>
+            <button id="btn-play-pause" type="button">Play / Pause</button>
+            <button id="btn-seek-start" type="button">00:01 (Cue 1)</button>
+            <button id="btn-seek-mid" type="button">00:10 (Cue 3)</button>
+            <button id="btn-seek-late" type="button">00:18 (Cue 5)</button>
+            <button id="btn-back-5" type="button">-5s</button>
+            <button id="btn-fwd-5" type="button">+5s</button>
+            <button id="btn-fullscreen" type="button">Tela Cheia (Container)</button>
+          </div>
+
+          <div class="controls-group" role="group" aria-label="Seleção individual de faixa nativa">
+            <span class="controls-label">Seleção Individual de Faixa Nativa (QA-02 / QA-03)</span>
+            <button id="btn-lang-pt" type="button" data-select-lang="pt-BR">Português (pt-BR)</button>
+            <button id="btn-lang-en" type="button" data-select-lang="en">English (en)</button>
+            <button id="btn-lang-es" type="button" data-select-lang="es">Español (es)</button>
+            <button id="btn-lang-off" type="button" data-select-lang="off">Desativar nativas</button>
+            <button id="btn-preload-hidden" type="button">Carregar todas (mode: hidden)</button>
+          </div>
+        </section>
+
+        <aside class="card" aria-label="Painel de diagnóstico em tempo real">
+          <h2>Painel de Diagnóstico (video.textTracks)</h2>
+          <div class="kv-grid">
+            <div class="kv">
+              <div class="kv-label">Estado do Player</div>
+              <div id="diag-player-state" class="kv-value">carregando...</div>
+            </div>
+            <div class="kv">
+              <div class="kv-label">Tempo / Duração</div>
+              <div id="diag-time" class="kv-value">0.0s / 0.0s</div>
+            </div>
+            <div class="kv">
+              <div class="kv-label">Faixas Detectadas</div>
+              <div id="diag-track-count" class="kv-value">0</div>
+            </div>
+            <div class="kv">
+              <div class="kv-label">Cue Ativo (Nativo)</div>
+              <div id="diag-active-cue" class="kv-value">—</div>
+            </div>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th>Label</th>
+                <th>Lang</th>
+                <th>Kind</th>
+                <th>Mode</th>
+                <th>Cues</th>
+              </tr>
+            </thead>
+            <tbody id="diag-tracks-body"></tbody>
+          </table>
+
+          <h2>Log de Eventos</h2>
+          <div id="diag-event-log" class="event-log" aria-live="polite"></div>
+        </aside>
+      </div>
+    </div>
+
+    <script>
+      const video = document.getElementById('qa-video');
+      const container = document.getElementById('qa-player-container');
+      const diagPlayerState = document.getElementById('diag-player-state');
+      const diagTime = document.getElementById('diag-time');
+      const diagTrackCount = document.getElementById('diag-track-count');
+      const diagActiveCue = document.getElementById('diag-active-cue');
+      const diagTracksBody = document.getElementById('diag-tracks-body');
+      const diagEventLog = document.getElementById('diag-event-log');
+
+      const boundTracks = new WeakSet();
+      const recordedEvents = [];
+      window.__qaLabEvents = recordedEvents;
+
+      function logEvent(name, detail = '') {
+        const ts = new Date().toISOString().slice(11, 23);
+        const line = detail ? `[${ts}] ${name} — ${detail}` : `[${ts}] ${name}`;
+        recordedEvents.push({ name, detail, ts });
+        const div = document.createElement('div');
+        div.className = 'event-entry';
+        div.textContent = line;
+        diagEventLog.prepend(div);
+      }
+
+      function getPlayerStateLabel() {
+        if (video.ended) return 'ended';
+        if (video.readyState < 1) return 'loading';
+        return video.paused ? 'paused' : 'playing';
+      }
+
+      function bindTrackListeners() {
+        const list = video.textTracks;
+        for (let i = 0; i < list.length; i += 1) {
+          const track = list[i];
+          if (!boundTracks.has(track)) {
+            boundTracks.add(track);
+            track.addEventListener('cuechange', () => {
+              const activeText =
+                track.activeCues && track.activeCues.length > 0 ? track.activeCues[0].text : 'none';
+              logEvent('cuechange', `${track.language}: ${activeText}`);
+              renderDiagnostics();
+            });
+          }
+        }
+      }
+
+      function renderDiagnostics() {
+        bindTrackListeners();
+        diagPlayerState.textContent = `${getPlayerStateLabel()} (rs=${video.readyState})`;
+        const dur = Number.isFinite(video.duration) ? video.duration.toFixed(1) : '0.0';
+        diagTime.textContent = `${video.currentTime.toFixed(1)}s / ${dur}s`;
+
+        const list = video.textTracks;
+        diagTrackCount.textContent = String(list.length);
+
+        const rows = [];
+        let activeCueSummary = '—';
+
+        for (let i = 0; i < list.length; i += 1) {
+          const t = list[i];
+          const cuesAvailable = t.cues !== null;
+          const cueCount = cuesAvailable ? t.cues.length : 0;
+          if (t.mode === 'showing' && t.activeCues && t.activeCues.length > 0) {
+            activeCueSummary = `[${t.language}] ${t.activeCues[0].text.slice(0, 34)}...`;
+          }
+          rows.push(
+            `<tr>
+              <td>${t.label || '(sem label)'}</td>
+              <td class="mono">${t.language || 'und'}</td>
+              <td class="mono">${t.kind}</td>
+              <td class="mono">${t.mode}</td>
+              <td class="mono">${cuesAvailable ? `${cueCount} (ok)` : 'não carregado'}</td>
+            </tr>`,
+          );
+        }
+
+        diagTracksBody.innerHTML = rows.join('');
+        diagActiveCue.textContent = activeCueSummary;
+
+        document.querySelectorAll('[data-select-lang]').forEach((btn) => {
+          const lang = btn.getAttribute('data-select-lang');
+          let isActive = false;
+          if (lang === 'off') {
+            isActive = Array.from(list).every((t) => t.mode !== 'showing');
+          } else {
+            isActive = Array.from(list).some((t) => t.language === lang && t.mode === 'showing');
+          }
+          btn.classList.toggle('active', isActive);
+        });
+      }
+
+      ['loadedmetadata', 'loadeddata', 'play', 'pause', 'ended'].forEach((evt) => {
+        video.addEventListener(evt, () => {
+          logEvent(evt, `t=${video.currentTime.toFixed(2)}s`);
+          renderDiagnostics();
+        });
+      });
+
+      video.addEventListener('timeupdate', renderDiagnostics);
+      video.addEventListener('seeked', renderDiagnostics);
+
+      video.textTracks.addEventListener('addtrack', (e) => {
+        logEvent('addtrack', e.track ? `${e.track.language} (${e.track.label})` : '');
+        renderDiagnostics();
+      });
+      video.textTracks.addEventListener('removetrack', (e) => {
+        logEvent('removetrack', e.track ? `${e.track.language}` : '');
+        renderDiagnostics();
+      });
+      video.textTracks.addEventListener('change', renderDiagnostics);
+
+      document.querySelectorAll('track').forEach((el) => {
+        el.addEventListener('load', () => {
+          logEvent('track:load', `${el.srclang} (${el.track.cues ? el.track.cues.length : 0} cues)`);
+          renderDiagnostics();
+        });
+      });
+
+      // Controls
+      document.getElementById('btn-play-pause').addEventListener('click', () => {
+        if (video.paused) {
+          video.play().catch(() => {});
+        } else {
+          video.pause();
+        }
+      });
+      document.getElementById('btn-seek-start').addEventListener('click', () => {
+        video.currentTime = 1.0;
+      });
+      document.getElementById('btn-seek-mid').addEventListener('click', () => {
+        video.currentTime = 10.0;
+      });
+      document.getElementById('btn-seek-late').addEventListener('click', () => {
+        video.currentTime = 18.0;
+      });
+      document.getElementById('btn-back-5').addEventListener('click', () => {
+        video.currentTime = Math.max(0, video.currentTime - 5);
+      });
+      document.getElementById('btn-fwd-5').addEventListener('click', () => {
+        const maxT = Number.isFinite(video.duration) ? video.duration : 25;
+        video.currentTime = Math.min(maxT, video.currentTime + 5);
+      });
+      document.getElementById('btn-fullscreen').addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else {
+          container.requestFullscreen().catch(() => {});
+        }
+      });
+
+      document.querySelectorAll('[data-select-lang]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const targetLang = btn.getAttribute('data-select-lang');
+          for (let i = 0; i < video.textTracks.length; i += 1) {
+            const t = video.textTracks[i];
+            if (targetLang === 'off') {
+              t.mode = 'disabled';
+            } else {
+              t.mode = t.language === targetLang ? 'showing' : 'hidden';
+            }
+          }
+          renderDiagnostics();
+        });
+      });
+
+      document.getElementById('btn-preload-hidden').addEventListener('click', () => {
+        for (let i = 0; i < video.textTracks.length; i += 1) {
+          if (video.textTracks[i].mode === 'disabled') {
+            video.textTracks[i].mode = 'hidden';
+          }
+        }
+        renderDiagnostics();
+      });
+
+      renderDiagnostics();
+    </script>
+  </body>
+</html>
