@@ -8,6 +8,7 @@ import { useI18n, type TranslationKey } from '../i18n';
 import BrandLogo from '../components/BrandLogo.vue';
 import ToggleSwitch from '../components/ToggleSwitch.vue';
 import VideoStatus from '../components/VideoStatus.vue';
+import CompatibilityPanel from '../components/CompatibilityPanel.vue';
 import LanguageSelector from '../components/LanguageSelector.vue';
 import FileImporter, { type ConfirmedSubtitleImport } from '../components/FileImporter.vue';
 import SubtitlePreview from '../components/SubtitlePreview.vue';
@@ -115,6 +116,8 @@ onMounted(async () => {
       :extension-enabled="extensionEnabled"
       @refresh="subtitleStore.refreshPlayerStatus"
     />
+
+    <CompatibilityPanel :report="subtitleStore.compatibilityReport" />
 
     <!-- Primary Subtitle Card -->
     <section class="sm-card flex flex-col gap-2.5 p-3">

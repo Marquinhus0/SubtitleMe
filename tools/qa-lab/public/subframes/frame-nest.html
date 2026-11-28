@@ -1,0 +1,5 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>frame-nest</title></head><body>
+<p>Nested level 1</p>
+<iframe id="inner" width="330" height="190" style="border:0"></iframe>
+<script>document.getElementById('inner').src = new URLSearchParams(location.search).get('inner') || 'frame-video.html';</script>
+</body></html>

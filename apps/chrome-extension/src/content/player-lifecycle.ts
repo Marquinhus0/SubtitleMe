@@ -17,8 +17,15 @@ import {
   type TrackManager,
 } from '@subtitleme/subtitle-core';
 import { createMediaSyncController, type SyncController } from '@subtitleme/subtitle-sync';
-import { Html5VideoAdapter, type PlayerAdapter } from './player-adapter';
-import { PlayerDetector } from './player-detector';
+import type { PlayerAdapter } from './player-adapter';
+import { NativeTextTrackAdapter } from './native-text-track-adapter';
+import { PlatformRegistry } from './platform-registry';
+import {
+  collectAggregatedCompatibilityDiagnostics,
+  type CompatibilityReport,
+} from './compatibility-diagnostics';
+import { isDocumentTopFrame } from './dom-realm';
+import { PlayerDetector, isComposedAncestor } from './player-detector';
 import { NativeSubtitleObserver } from './subtitle-observer';
 import { OverlayManager } from './overlay-manager';
 
@@ -29,6 +36,7 @@ export interface PlayerSession extends DisposableSession {
   readonly syncController: SyncController;
   readonly overlayManager: OverlayManager;
   readonly nativeObserver: NativeSubtitleObserver;
+  readonly adapter: PlayerAdapter;
   readonly manualSelections: { primary: boolean; secondary: boolean };
   nativeSummaries: NativeTrackSummary[];
   lastSnapshot: ActiveCueSnapshot;
@@ -37,7 +45,9 @@ export interface PlayerSession extends DisposableSession {
 
 export interface PlayerLifecycleOptions {
   root?: Document | HTMLElement;
+  /** Fallback adapter used when no registered adapter matches. */
   adapter?: PlayerAdapter;
+  platformRegistry?: PlatformRegistry;
   initialSettings?: SubtitleMeSettings;
   debounceMs?: number;
 }
@@ -50,7 +60,7 @@ const EMPTY_SNAPSHOT: ActiveCueSnapshot = { primary: null, secondary: null };
  * MediaSyncController, and OverlayManager.
  */
 export class PlayerLifecycleManager {
-  private readonly adapter: PlayerAdapter;
+  private readonly platformRegistry: PlatformRegistry;
   private readonly registry = new PlayerSessionRegistry<PlayerSession>();
   private readonly videoToPlayerId = new WeakMap<HTMLVideoElement, string>();
   private readonly detector: PlayerDetector;
@@ -63,7 +73,9 @@ export class PlayerLifecycleManager {
   private disposed = false;
 
   public constructor(options: PlayerLifecycleOptions = {}) {
-    this.adapter = options.adapter ?? new Html5VideoAdapter();
+    this.platformRegistry =
+      options.platformRegistry ??
+      new PlatformRegistry(options.adapter ?? new NativeTextTrackAdapter());
     this.settings = sanitizeSettings(options.initialSettings ?? DEFAULT_SETTINGS);
 
     this.detector = new PlayerDetector(
@@ -134,6 +146,27 @@ export class PlayerLifecycleManager {
     return this.registry.getActive();
   }
 
+  public getPlatformRegistry(): PlatformRegistry {
+    return this.platformRegistry;
+  }
+
+  /** Local-only aggregated compatibility report across accessible frames. No cue text or URLs. */
+  public getCompatibilityReport(targetPlayerId?: string): CompatibilityReport {
+    const sessions = this.registry.list();
+    const primarySession = targetPlayerId
+      ? this.registry.get(targetPlayerId) ?? null
+      : this.registry.getActive() ?? sessions[0] ?? null;
+    const stats = this.detector.getFrameStats();
+
+    return collectAggregatedCompatibilityDiagnostics({
+      sessions,
+      primarySession,
+      accessibleDocuments: stats.accessibleDocuments,
+      inaccessibleIframeCount: stats.inaccessibleIframeCount,
+      registry: this.platformRegistry,
+    });
+  }
+
   public getSessionById(playerId: string): PlayerSession | undefined {
     return this.registry.get(playerId);
   }
@@ -143,12 +176,18 @@ export class PlayerLifecycleManager {
   }
 
   public registerVideo(video: HTMLVideoElement): PlayerSession | null {
-    if (this.disposed || !this.adapter.matches(video)) return null;
+    if (this.disposed) return null;
 
     const existingId = this.videoToPlayerId.get(video);
     if (existingId) {
       return this.registry.get(existingId) ?? null;
     }
+
+    const selection = this.platformRegistry.select(video, {
+      isTopFrame: isDocumentTopFrame(video.ownerDocument),
+    });
+    if (!selection) return null;
+    const adapter = selection.adapter;
 
     const playerId = `player-${this.nextPlayerSeq++}`;
     const trackManager = createTrackManager(playerId);
@@ -173,7 +212,7 @@ export class PlayerLifecycleManager {
 
     const nativeObserver = new NativeSubtitleObserver(
       video,
-      this.adapter,
+      adapter,
       playerId,
       (update) => {
         session.nativeSummaries = update.summaries;
@@ -189,6 +228,7 @@ export class PlayerLifecycleManager {
       syncController,
       overlayManager,
       nativeObserver,
+      adapter,
       manualSelections: { primary: false, secondary: false },
       nativeSummaries: [],
       lastSnapshot: EMPTY_SNAPSHOT,
@@ -196,8 +236,12 @@ export class PlayerLifecycleManager {
         renderSessionSnapshot(session, session.lastSnapshot);
       },
       dispose: () => {
-        video.removeEventListener('emptied', onSourceChange);
-        video.removeEventListener('loadedmetadata', onSourceChange);
+        try {
+          video.removeEventListener('emptied', onSourceChange);
+          video.removeEventListener('loadedmetadata', onSourceChange);
+        } catch {
+          // Ignore if iframe document was unloaded
+        }
         nativeObserver.dispose();
         syncController.dispose();
         overlayManager.dispose();
@@ -205,21 +249,29 @@ export class PlayerLifecycleManager {
       },
     };
 
-    video.addEventListener('emptied', onSourceChange);
-    video.addEventListener('loadedmetadata', onSourceChange);
+    try {
+      video.addEventListener('emptied', onSourceChange);
+      video.addEventListener('loadedmetadata', onSourceChange);
 
-    syncController.subscribe((snapshot) => {
-      renderSessionSnapshot(session, snapshot);
-    });
+      syncController.subscribe((snapshot) => {
+        renderSessionSnapshot(session, snapshot);
+      });
 
-    this.videoToPlayerId.set(video, playerId);
-    this.registry.register(session);
+      this.videoToPlayerId.set(video, playerId);
+      this.registry.register(session);
 
-    overlayManager.attachToVideo(video, this.adapter);
-    this.applySettingsToSession(session);
-    this.applyLocalTracksToSession(session);
-    nativeObserver.start();
-    syncController.start();
+      overlayManager.attachToVideo(video, adapter);
+      this.applySettingsToSession(session);
+      this.applyLocalTracksToSession(session);
+      nativeObserver.start();
+      syncController.start();
+    } catch {
+      // Isolate errors in a single frame/video so the main page and other frames keep working
+      this.videoToPlayerId.delete(video);
+      this.registry.remove(playerId);
+      session.dispose();
+      return null;
+    }
 
     return session;
   }
@@ -266,9 +318,7 @@ export class PlayerLifecycleManager {
     const hasAccessibleTracks = active.nativeSummaries.length > 0 || localCount > 0;
     const doc = active.video.ownerDocument;
     const fsEl = doc.fullscreenElement;
-    const isFullscreen = Boolean(
-      fsEl && (fsEl === active.video || fsEl.contains(active.video)),
-    );
+    const isFullscreen = Boolean(fsEl && isComposedAncestor(fsEl, active.video));
 
     return {
       status: hasAccessibleTracks ? 'detected' : 'tracks-unavailable',
@@ -347,6 +397,14 @@ export class PlayerLifecycleManager {
         ...baseOk,
         type: 'PLAYER_STATUS',
         payload: this.getPlayerStatusSnapshot(message.playerId),
+      };
+    }
+
+    if (message.type === 'GET_COMPATIBILITY_REPORT') {
+      return {
+        ...baseOk,
+        type: 'COMPATIBILITY_REPORT',
+        payload: this.getCompatibilityReport(message.playerId),
       };
     }
 

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SubtitleMe QA Lab — Shadow DOM fixtures</title>
+    <style>
+      body { font-family: system-ui, sans-serif; background: #0b1220; color: #e5e7eb; margin: 16px; }
+      .stage { position: relative; width: 480px; height: 270px; background: #000; margin: 8px 0; }
+      video { width: 100%; height: 100%; }
+    </style>
+  </head>
+  <body>
+    <h1>Shadow DOM fixtures</h1>
+    <p>Select a fixture with <code>?fx=1..7</code>. Expected results are documented in
+      <code>docs/SPRINT_26_2_SHADOW_DOM_COMPATIBILITY.md</code>.</p>
+    <div id="mount"></div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const fx = params.get('fx') || '1';
+      const mount = document.getElementById('mount');
+      const TRACKS = [['en', 'English'], ['pt-BR', 'Português'], ['es', 'Español']];
+
+      function makeVideo(withTracks = true) {
+        const v = document.createElement('video');
+        v.muted = true;
+        v.loop = true;
+        v.src = 'media/qa-sample-25s.webm';
+        if (withTracks) {
+          for (const [lang, label] of TRACKS) {
+            const t = document.createElement('track');
+            t.kind = 'subtitles';
+            t.srclang = lang;
+            t.label = label;
+            t.src = `subtitles/${lang}.vtt`;
+            v.appendChild(t);
+          }
+        }
+        return v;
+      }
+
+      function makeStage(video) {
+        const stage = document.createElement('div');
+        stage.className = 'stage';
+        stage.appendChild(video);
+        return stage;
+      }
+
+      function makeOpenHost(name, mode = 'open') {
+        const host = document.createElement('div');
+        host.dataset.fixtureHost = name;
+        const root = host.attachShadow({ mode });
+        return { host, root };
+      }
+
+      window.__lab = {
+        fx,
+        addDynamic() {
+          const { host, root } = makeOpenHost('dynamic');
+          root.appendChild(makeStage(makeVideo()));
+          mount.appendChild(host);
+          return host;
+        },
+        removeDynamic() {
+          mount.querySelector('[data-fixture-host="dynamic"]')?.remove();
+        },
+        // attachShadow AFTER the host was inserted (no mutation event emitted).
+        addLateShadow() {
+          const host = document.createElement('div');
+          host.dataset.fixtureHost = 'late';
+          host.style.minHeight = '40px';
+          mount.appendChild(host);
+          const root = host.attachShadow({ mode: 'open' });
+          root.appendChild(makeStage(makeVideo()));
+          return host;
+        },
+      };
+
+      if (fx === '1') {
+        mount.appendChild(makeStage(makeVideo()));
+      } else if (fx === '2') {
+        const { host, root } = makeOpenHost('open');
+        root.appendChild(makeStage(makeVideo()));
+        mount.appendChild(host);
+      } else if (fx === '3') {
+        const outer = makeOpenHost('outer');
+        const inner = makeOpenHost('inner');
+        inner.root.appendChild(makeStage(makeVideo()));
+        outer.root.appendChild(inner.host);
+        mount.appendChild(outer.host);
+      } else if (fx === '6') {
+        for (const name of ['a', 'b']) {
+          const { host, root } = makeOpenHost(name);
+          root.appendChild(makeStage(makeVideo()));
+          mount.appendChild(host);
+        }
+      } else if (fx === '7') {
+        const { host, root } = makeOpenHost('closed', 'closed');
+        root.appendChild(makeStage(makeVideo()));
+        mount.appendChild(host);
+      }
+      // fx=4 / fx=5 start empty and are driven through window.__lab.
+    </script>
+  </body>
+</html>

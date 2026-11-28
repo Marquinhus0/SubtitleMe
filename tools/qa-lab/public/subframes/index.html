@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SubtitleMe QA Lab — Subframe fixtures</title>
+<style>body{font-family:system-ui;background:#0b1220;color:#e5e7eb;margin:16px}iframe{border:0;display:block;margin:8px 0}</style></head><body>
+<h1>Subframe fixtures (Sprint 26.3 / 26.4)</h1>
+<div id="mount"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const fx = q.get('fx') || 'main';
+const xo = q.get('xo') || '';           // cross-origin base URL, e.g. http://127.0.0.1:1234
+const SAME = 'frame-video.html';
+const SAME_SHADOW = 'frame-shadow-video.html';
+const CROSS = xo + '/subframes/frame-video.html';
+const mount = document.getElementById('mount');
+function frame(src, attrs = {}) {
+  const f = document.createElement('iframe'); f.width = 330; f.height = 190;
+  for (const [k, v] of Object.entries(attrs)) f.setAttribute(k, v);
+  if (src) f.src = src; mount.appendChild(f); return f;
+}
+function topVideo() {
+  const stage = document.createElement('div');
+  stage.style.cssText = 'position:relative;width:320px;height:180px;background:#000';
+  const v = document.createElement('video'); v.muted = true; v.loop = true; v.width = 320; v.height = 180;
+  v.src = '../media/qa-sample-25s.webm';
+  for (const [l, n] of [['en','English'],['pt-BR','Português'],['es','Español']]) {
+    const t = document.createElement('track'); t.kind='subtitles'; t.srclang=l; t.label=n; t.src=`../subtitles/${l}.vtt`; v.appendChild(t);
+  }
+  stage.appendChild(v);
+  mount.appendChild(stage);
+}
+window.__sf = {
+  fx,
+  addDynamicFrame: (src = SAME) => frame(src),
+  removeFrames: () => mount.querySelectorAll('iframe').forEach((f) => f.remove()),
+  reinsert: (src = SAME) => frame(src),
+  navigateFirstFrame: (src) => {
+    const f = mount.querySelector('iframe');
+    if (f) f.src = src;
+    return Boolean(f);
+  },
+};
+switch (fx) {
+  case 'main': topVideo(); break;                                   // S1 page with video
+  case 'same': frame(SAME); break;                                  // S2 same-origin iframe
+  case 'same-shadow': frame(SAME_SHADOW); break;                    // 26.4 same-origin iframe + open Shadow DOM
+  case 'cross': frame(CROSS); break;                                // S3 cross-origin iframe
+  case 'nested-same': frame('frame-nest.html?inner=' + encodeURIComponent(SAME)); break;       // S4a
+  case 'nested-cross': frame('frame-nest.html?inner=' + encodeURIComponent(CROSS)); break;     // S4b
+  case 'two': frame(SAME); frame(CROSS); break;                     // S5 two iframes (same + cross)
+  case 'multi-doc': topVideo(); frame(SAME); break;                 // 26.4 multiple videos across documents
+  case 'dynamic': break;                                            // S6 driven by __sf.addDynamicFrame()
+  case 'removal': frame(SAME); break;                               // S7 removed by __sf.removeFrames()
+  case 'navigate': frame(SAME); break;                              // 26.4 navigated via __sf.navigateFirstFrame()
+  case 'no-video': frame('frame-empty.html'); break;                // S8 frame without video
+  case 'sandboxed': frame(SAME, { sandbox: 'allow-scripts' }); break; // S9 opaque origin => inaccessible
+}
+</script></body></html>

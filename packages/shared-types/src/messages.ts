@@ -1,4 +1,4 @@
-import type { AvailableTrackSummary, PlayerStatusSnapshot } from './player';
+import type { AvailableTrackSummary, CompatibilityReport, PlayerStatusSnapshot } from './player';
 import type { SubtitleMeSettings, SubtitleOrder } from './settings';
 import type { SubtitleSlot, SubtitleTrack } from './subtitle';
 
@@ -10,6 +10,7 @@ export interface MessageEnvelopeBase {
 export type ExtensionMessage =
   | (MessageEnvelopeBase & { type: 'PING' })
   | (MessageEnvelopeBase & { type: 'GET_PLAYER_STATUS' })
+  | (MessageEnvelopeBase & { type: 'GET_COMPATIBILITY_REPORT' })
   | (MessageEnvelopeBase & { type: 'GET_AVAILABLE_TRACKS' })
   | (MessageEnvelopeBase & { type: 'GET_ACTIVE_PLAYER' })
   | (MessageEnvelopeBase & { type: 'REFRESH_PLAYER' })
@@ -57,6 +58,7 @@ export type MessagingErrorCode =
 export type ExtensionMessageResponse =
   | { ok: true; requestId?: string; type: 'PONG' }
   | { ok: true; requestId?: string; type: 'PLAYER_STATUS'; payload: PlayerStatusSnapshot }
+  | { ok: true; requestId?: string; type: 'COMPATIBILITY_REPORT'; payload: CompatibilityReport }
   | { ok: true; requestId?: string; type: 'AVAILABLE_TRACKS'; payload: AvailableTrackSummary[] }
   | {
       ok: true;
@@ -70,6 +72,7 @@ export type ExtensionMessageResponse =
 const VALID_MESSAGE_TYPES = new Set<string>([
   'PING',
   'GET_PLAYER_STATUS',
+  'GET_COMPATIBILITY_REPORT',
   'GET_AVAILABLE_TRACKS',
   'GET_ACTIVE_PLAYER',
   'REFRESH_PLAYER',
@@ -110,6 +113,7 @@ export function isValidExtensionMessage(input: unknown): input is ExtensionMessa
   switch (input.type) {
     case 'PING':
     case 'GET_PLAYER_STATUS':
+    case 'GET_COMPATIBILITY_REPORT':
     case 'GET_AVAILABLE_TRACKS':
     case 'GET_ACTIVE_PLAYER':
     case 'REFRESH_PLAYER':

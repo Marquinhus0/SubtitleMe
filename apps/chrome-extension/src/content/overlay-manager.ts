@@ -5,6 +5,8 @@ import {
   type SubtitleOverlayRenderer,
 } from '@subtitleme/subtitle-renderer';
 import type { PlayerAdapter } from './player-adapter';
+import { isComposedAncestor } from './player-detector';
+import { isHtmlElement } from './dom-realm';
 
 /**
  * Manages the Shadow DOM subtitle overlay attached to an HTMLVideoElement,
@@ -84,7 +86,7 @@ export class OverlayManager {
     const fsEl = doc.fullscreenElement;
 
     let targetContainer: HTMLElement;
-    if (fsEl instanceof HTMLElement && fsEl !== this.video && fsEl.contains(this.video)) {
+    if (isHtmlElement(fsEl) && fsEl !== this.video && isComposedAncestor(fsEl, this.video)) {
       targetContainer = fsEl;
     } else {
       targetContainer = this.adapter.getOverlayContainer(this.video);

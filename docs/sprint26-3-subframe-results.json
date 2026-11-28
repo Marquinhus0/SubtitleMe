@@ -1,0 +1,388 @@
+{
+  "generatedFrom": "tests/e2e/subframe-prototype.mjs",
+  "scenarios": {
+    "S1": {
+      "title": "Main page with video",
+      "fx": "main",
+      "mainOnly": {
+        "framesInTab": 1,
+        "framesReached": 1,
+        "videosDetected": 1,
+        "sessions": 1,
+        "overlays": 1,
+        "nativeTracks": 3,
+        "diagnostic": "compatible"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 1,
+        "framesReached": 1,
+        "videosDetected": 1,
+        "sessions": 1,
+        "overlays": 1,
+        "nativeTracks": 3,
+        "aggregateDiagnostic": "compatible",
+        "perFrameDiagnostics": [
+          "compatible"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 0,
+        "iframesBlockedByBrowser": 0,
+        "videosInReachableFrames": 0,
+        "lifecyclesStarted": 0,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S2": {
+      "title": "Same-origin iframe (video + 3 WebVTT tracks)",
+      "fx": "same",
+      "mainOnly": {
+        "framesInTab": 2,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 2,
+        "framesReached": 2,
+        "videosDetected": 1,
+        "sessions": 1,
+        "overlays": 1,
+        "nativeTracks": 3,
+        "aggregateDiagnostic": "compatible",
+        "perFrameDiagnostics": [
+          "unknown",
+          "compatible"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 1,
+        "iframesBlockedByBrowser": 0,
+        "videosInReachableFrames": 1,
+        "lifecyclesStarted": 1,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S3": {
+      "title": "Cross-origin iframe (other port)",
+      "fx": "cross",
+      "mainOnly": {
+        "framesInTab": 2,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 2,
+        "framesReached": 2,
+        "videosDetected": 1,
+        "sessions": 1,
+        "overlays": 1,
+        "nativeTracks": 3,
+        "aggregateDiagnostic": "compatible",
+        "perFrameDiagnostics": [
+          "unknown",
+          "compatible"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 0,
+        "iframesBlockedByBrowser": 1,
+        "videosInReachableFrames": 0,
+        "lifecyclesStarted": 0,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S4a": {
+      "title": "Nested iframe, all same-origin",
+      "fx": "nested-same",
+      "mainOnly": {
+        "framesInTab": 3,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 3,
+        "framesReached": 3,
+        "videosDetected": 1,
+        "sessions": 1,
+        "overlays": 1,
+        "nativeTracks": 3,
+        "aggregateDiagnostic": "compatible",
+        "perFrameDiagnostics": [
+          "unknown",
+          "unknown",
+          "compatible"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 2,
+        "iframesBlockedByBrowser": 0,
+        "videosInReachableFrames": 1,
+        "lifecyclesStarted": 2,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S4b": {
+      "title": "Nested: same-origin parent frame, cross-origin child",
+      "fx": "nested-cross",
+      "mainOnly": {
+        "framesInTab": 3,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 3,
+        "framesReached": 3,
+        "videosDetected": 1,
+        "sessions": 1,
+        "overlays": 1,
+        "nativeTracks": 3,
+        "aggregateDiagnostic": "compatible",
+        "perFrameDiagnostics": [
+          "unknown",
+          "unknown",
+          "compatible"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 1,
+        "iframesBlockedByBrowser": 1,
+        "videosInReachableFrames": 0,
+        "lifecyclesStarted": 1,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S5": {
+      "title": "Two iframes with distinct videos (same + cross)",
+      "fx": "two",
+      "mainOnly": {
+        "framesInTab": 3,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 3,
+        "framesReached": 3,
+        "videosDetected": 2,
+        "sessions": 2,
+        "overlays": 2,
+        "nativeTracks": 6,
+        "aggregateDiagnostic": "compatible",
+        "perFrameDiagnostics": [
+          "unknown",
+          "compatible",
+          "compatible"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 1,
+        "iframesBlockedByBrowser": 1,
+        "videosInReachableFrames": 1,
+        "lifecyclesStarted": 1,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S6": {
+      "title": "Iframe inserted dynamically after injection",
+      "fx": "dynamic",
+      "mainOnly": {
+        "framesInTab": 2,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 2,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "aggregateDiagnostic": "unknown",
+        "perFrameDiagnostics": [
+          "unknown",
+          null
+        ],
+        "reinjectionCreatedDuplicate": false,
+        "dynamic": {
+          "framesBefore": 1,
+          "framesAfter": 2,
+          "newFrameHasSubtitleMe": false,
+          "note": "executeScript is one-shot: frames created later are not covered until re-injection"
+        }
+      },
+      "parentTraversal": {
+        "iframesReachable": 0,
+        "iframesBlockedByBrowser": 0,
+        "videosInReachableFrames": 0,
+        "lifecyclesStarted": 0,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S7": {
+      "title": "Iframe removed during playback",
+      "fx": "removal",
+      "mainOnly": {
+        "framesInTab": 1,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 1,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "aggregateDiagnostic": "unknown",
+        "perFrameDiagnostics": [
+          "unknown"
+        ],
+        "reinjectionCreatedDuplicate": false,
+        "removal": {
+          "framesAfterRemoval": 1
+        }
+      },
+      "parentTraversal": {
+        "iframesReachable": 1,
+        "iframesBlockedByBrowser": 0,
+        "videosInReachableFrames": 1,
+        "lifecyclesStarted": 1,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S8": {
+      "title": "Frame without video",
+      "fx": "no-video",
+      "mainOnly": {
+        "framesInTab": 2,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 2,
+        "framesReached": 2,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "aggregateDiagnostic": "unknown",
+        "perFrameDiagnostics": [
+          "unknown",
+          "unknown"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 1,
+        "iframesBlockedByBrowser": 0,
+        "videosInReachableFrames": 0,
+        "lifecyclesStarted": 1,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    },
+    "S9": {
+      "title": "Sandboxed iframe (opaque origin)",
+      "fx": "sandboxed",
+      "mainOnly": {
+        "framesInTab": 2,
+        "framesReached": 1,
+        "videosDetected": 0,
+        "sessions": 0,
+        "overlays": 0,
+        "nativeTracks": 0,
+        "diagnostic": "unknown"
+      },
+      "allFramesSimulated": {
+        "framesInTab": 2,
+        "framesReached": 2,
+        "videosDetected": 1,
+        "sessions": 1,
+        "overlays": 1,
+        "nativeTracks": 3,
+        "aggregateDiagnostic": "partially-compatible",
+        "perFrameDiagnostics": [
+          "unknown",
+          "partially-compatible"
+        ],
+        "reinjectionCreatedDuplicate": false
+      },
+      "parentTraversal": {
+        "iframesReachable": 0,
+        "iframesBlockedByBrowser": 1,
+        "videosInReachableFrames": 0,
+        "lifecyclesStarted": 0,
+        "sessionsCreated": 0,
+        "error": null
+      }
+    }
+  },
+  "real": {
+    "manifest": {
+      "version": "1.0.0",
+      "permissions": [
+        "activeTab",
+        "scripting",
+        "storage"
+      ],
+      "host_permissions": null
+    },
+    "activeTabGranted": false,
+    "mainOnly": {
+      "ok": false,
+      "message": "Cannot access contents of the page. Extension manifest must request permission to access the respective host.",
+      "kind": "permission"
+    },
+    "allFrames": {
+      "ok": false,
+      "message": "Cannot access contents of the page. Extension manifest must request permission to access the respective host.",
+      "kind": "permission"
+    },
+    "note": "activeTab requires a real user gesture (toolbar click, shortcut, context menu). Automation cannot grant it, so only the no-grant baseline is measured. Grant-dependent behaviour is documented from Chrome documentation, not measured."
+  }
+}

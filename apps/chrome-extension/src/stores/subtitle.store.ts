@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import {
   DEFAULT_SETTINGS,
+  type CompatibilityReport,
   type PlayerStatusSnapshot,
   type SubtitleMeSettings,
   type SubtitleSlot,
@@ -39,6 +40,7 @@ export const useSubtitleStore = defineStore('subtitle', () => {
   const primaryRecordId = ref<string | null>(null);
   const secondaryRecordId = ref<string | null>(null);
   const playerStatus = ref<PlayerStatusSnapshot | null>(null);
+  const compatibilityReport = ref<CompatibilityReport | null>(null);
   const connectionState = ref<ConnectionState>('idle');
   const loading = ref(false);
   const saving = ref(false);
@@ -256,6 +258,14 @@ export const useSubtitleStore = defineStore('subtitle', () => {
     connectionState.value = snapshot ? 'ready' : 'idle';
   }
 
+  async function refreshCompatibilityReport(): Promise<void> {
+    const response = await sendActiveTabCommand({ type: 'GET_COMPATIBILITY_REPORT' });
+    compatibilityReport.value =
+      response.ok && 'type' in response && response.type === 'COMPATIBILITY_REPORT'
+        ? response.payload
+        : null;
+  }
+
   function clearError(): void {
     errorCode.value = null;
   }
@@ -267,6 +277,7 @@ export const useSubtitleStore = defineStore('subtitle', () => {
   async function refreshPlayerStatus(): Promise<void> {
     connectionState.value = 'checking';
     const response = await sendActiveTabCommand({ type: 'GET_PLAYER_STATUS' });
+    void refreshCompatibilityReport();
 
     if (response.ok && 'type' in response && response.type === 'PLAYER_STATUS') {
       playerStatus.value = response.payload;
@@ -316,6 +327,8 @@ export const useSubtitleStore = defineStore('subtitle', () => {
     secondaryRecord,
     existingHashes,
     playerStatus,
+    compatibilityReport,
+    refreshCompatibilityReport,
     connectionState,
     loading,
     saving,
