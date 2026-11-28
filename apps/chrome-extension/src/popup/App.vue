@@ -20,6 +20,15 @@ const { t } = useI18n();
 
 const extensionEnabled = computed(() => settingsStore.settings.general.enabled);
 
+const highlightLocalImport = computed(() => {
+  const report = subtitleStore.compatibilityReport;
+  return Boolean(
+    report &&
+      report.reasons.includes('custom-caption-renderer') &&
+      !report.localOverlayActive,
+  );
+});
+
 function storageErrorText(code: StorageErrorCode): string {
   return t(`storage.error.${code}` as TranslationKey);
 }
@@ -172,6 +181,7 @@ onMounted(async () => {
       <FileImporter
         compact
         :disabled="!extensionEnabled"
+        :highlighted="highlightLocalImport"
         :saving="subtitleStore.saving"
         :default-language="settingsStore.settings.general.defaultPrimaryLanguage"
         :existing-hashes="subtitleStore.existingHashes"
@@ -234,6 +244,7 @@ onMounted(async () => {
       <FileImporter
         compact
         :disabled="!extensionEnabled"
+        :highlighted="highlightLocalImport"
         :saving="subtitleStore.saving"
         :default-language="settingsStore.settings.general.defaultSecondaryLanguage"
         :existing-hashes="subtitleStore.existingHashes"

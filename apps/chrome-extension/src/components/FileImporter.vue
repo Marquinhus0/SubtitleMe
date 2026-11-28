@@ -25,6 +25,7 @@ const props = withDefaults(
     defaultLanguage?: string;
     existingHashes?: ReadonlySet<string>;
     saving?: boolean;
+    highlighted?: boolean;
   }>(),
   {
     maxSizeBytes: DEFAULT_MAX_SUBTITLE_FILE_BYTES,
@@ -32,6 +33,7 @@ const props = withDefaults(
     compact: false,
     defaultLanguage: 'en',
     saving: false,
+    highlighted: false,
   },
 );
 
@@ -155,6 +157,12 @@ function openPicker(): void {
       <button
         type="button"
         class="sm-btn sm-btn-secondary w-full"
+        :data-highlighted="highlighted ? 'true' : undefined"
+        :style="
+          highlighted && !disabled
+            ? { borderColor: 'var(--sm-primary)', boxShadow: '0 0 0 1px var(--sm-primary)' }
+            : undefined
+        "
         :disabled="disabled || saving"
         @click="openPicker"
       >

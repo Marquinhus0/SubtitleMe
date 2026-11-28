@@ -24,6 +24,17 @@ const state = computed(() => {
 const message = computed(() => {
   const r = props.report;
   if (!r) return t('compat.msg.noVideo');
+  if (r.videoElementFullscreen) {
+    return t('compat.msg.videoElementFullscreen');
+  }
+  if (r.reasons.includes('custom-caption-renderer')) {
+    if (!(r.localOverlayAvailable ?? r.overlayContainerAvailable)) {
+      return t('compat.msg.customRendererUnavailable');
+    }
+    return r.localOverlayActive
+      ? t('compat.msg.customRendererActive')
+      : t('compat.msg.customRenderer');
+  }
   const reason = r.reasons[0];
   switch (reason) {
     case 'no-video-detected':
@@ -45,10 +56,21 @@ const message = computed(() => {
   }
 });
 
+const localOverlayLabel = computed(() => {
+  const r = props.report;
+  if (!r) return t('compat.localOverlayUnavailable');
+  if (r.localOverlayActive) return t('compat.localOverlayActive');
+  if (r.localOverlayAvailable ?? r.overlayContainerAvailable) {
+    return t('compat.localOverlayAvailable');
+  }
+  return t('compat.localOverlayUnavailable');
+});
+
 const adapterLabel = computed(() => {
   const r = props.report;
   if (!r?.adapterId) return t('compat.none');
-  return r.adapterId === 'html5-generic' ? t('compat.adapterNative') : t('compat.adapterOther');
+  if (r.adapterId === 'html5-generic') return t('compat.adapterNative');
+  return r.playerName || t('compat.adapterOther');
 });
 
 const coverageLabel = computed(() => {
@@ -110,6 +132,8 @@ function frameStatusLabel(frame: FrameCompatibilitySummary): string {
         </dd>
         <dt style="color: var(--sm-text-secondary)">{{ t('compat.cues') }}</dt>
         <dd data-testid="compat-cues">{{ report.cueCount > 0 ? t('compat.yes') : t('compat.no') }}</dd>
+        <dt style="color: var(--sm-text-secondary)">{{ t('compat.localOverlay') }}</dt>
+        <dd data-testid="compat-local-overlay">{{ localOverlayLabel }}</dd>
       </template>
       <template v-if="coverageLabel">
         <dt style="color: var(--sm-text-secondary)">{{ t('compat.coverage') }}</dt>
