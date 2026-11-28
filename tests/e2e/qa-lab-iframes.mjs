@@ -210,7 +210,10 @@ async function run() {
 
     await scenario('9. Multiple videos across main document and same-origin iframe', async () => {
       const { page, errors } = await openMainOnly('multi-doc');
-      await waitCond(page, "s.sessions === 2 && s.report.status === 'compatible'");
+      await waitCond(
+        page,
+        "s.sessions === 2 && s.overlays === 2 && s.report.status === 'compatible' && s.report.evaluatedFrameCount === 2 && s.report.compatibleFrameCount === 2 && s.report.textTrackCount === 6",
+      );
       const s = await snap(page);
       assert.equal(s.uniqueVideos, 2);
       assert.equal(s.overlays, 2);
