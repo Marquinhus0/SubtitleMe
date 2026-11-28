@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>SubtitleMe QA Lab — Video.js Fixture</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #0b0d12; color: #f4f5fa; font-family: system-ui, sans-serif; }
+      .video-js { position: relative; width: 720px; max-width: 100%; background: #000; border: 1px solid #283044; border-radius: 10px; overflow: hidden; }
+      .vjs-tech { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0e1320; }
+      .vjs-control-bar { padding: 6px 10px; background: rgba(15, 19, 32, 0.88); font-size: 12px; color: #94a3b8; }
+      .controls { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #283044; background: #1a2133; color: #f4f5fa; cursor: pointer; }
+      #extra-slot, #shadow-slot { margin-top: 16px; }
+    </style>
+  </head>
+  <body>
+    <h1>QA Lab — Video.js Fixture</h1>
+    <div id="mount-root"></div>
+
+    <div class="controls">
+      <button id="btn-seek-3" type="button">Seek 3s</button>
+      <button id="btn-seek-10" type="button">Seek 10s</button>
+      <button id="btn-switch-es" type="button">Switch Track ES</button>
+      <button id="btn-fullscreen" type="button">Fullscreen (.video-js)</button>
+      <button id="btn-add-second" type="button">Add Second Video.js</button>
+      <button id="btn-remove" type="button">Remove Player</button>
+      <button id="btn-reinit" type="button">Reinit Player</button>
+      <button id="btn-mount-shadow" type="button">Mount in Open Shadow DOM</button>
+    </div>
+
+    <div id="extra-slot"></div>
+    <div id="shadow-slot"></div>
+
+    <script>
+      function createVideoJsMarkup(idSuffix) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'video-js vjs-default-skin';
+        wrapper.setAttribute('data-vjs-player', '');
+        wrapper.id = `vjs-container-${idSuffix}`;
+
+        const video = document.createElement('video');
+        video.id = `vjs-video-${idSuffix}`;
+        video.className = 'vjs-tech';
+        video.src = '/media/qa-sample-25s.webm';
+        video.controls = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+
+        const tracks = [
+          { srclang: 'pt-BR', label: 'Português (Brasil)', src: '/subtitles/pt-BR.vtt', def: true },
+          { srclang: 'en', label: 'English', src: '/subtitles/en.vtt', def: false },
+          { srclang: 'es', label: 'Español', src: '/subtitles/es.vtt', def: false },
+        ];
+        for (const t of tracks) {
+          const el = document.createElement('track');
+          el.kind = 'subtitles';
+          el.srclang = t.srclang;
+          el.label = t.label;
+          el.src = t.src;
+          if (t.def) el.default = true;
+          video.appendChild(el);
+        }
+
+        const bar = document.createElement('div');
+        bar.className = 'vjs-control-bar';
+        bar.textContent = `Video.js Control Bar (${idSuffix})`;
+
+        wrapper.append(video, bar);
+        return { wrapper, video };
+      }
+
+      const mountRoot = document.getElementById('mount-root');
+      let current = createVideoJsMarkup('primary');
+      mountRoot.appendChild(current.wrapper);
+
+      document.getElementById('btn-seek-3').addEventListener('click', () => {
+        if (current?.video) current.video.currentTime = 3.0;
+      });
+      document.getElementById('btn-seek-10').addEventListener('click', () => {
+        if (current?.video) current.video.currentTime = 10.0;
+      });
+      document.getElementById('btn-switch-es').addEventListener('click', () => {
+        if (!current?.video) return;
+        for (const t of current.video.textTracks) {
+          t.mode = t.language === 'es' ? 'showing' : 'hidden';
+        }
+      });
+      document.getElementById('btn-fullscreen').addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen();
+        } else if (current?.wrapper) {
+          void current.wrapper.requestFullscreen();
+        }
+      });
+      document.getElementById('btn-add-second').addEventListener('click', () => {
+        const extra = document.getElementById('extra-slot');
+        if (extra.children.length === 0) {
+          extra.appendChild(createVideoJsMarkup('secondary').wrapper);
+        }
+      });
+      document.getElementById('btn-remove').addEventListener('click', () => {
+        mountRoot.innerHTML = '';
+        current = null;
+      });
+      document.getElementById('btn-reinit').addEventListener('click', () => {
+        mountRoot.innerHTML = '';
+        current = createVideoJsMarkup('reinit');
+        mountRoot.appendChild(current.wrapper);
+      });
+      document.getElementById('btn-mount-shadow').addEventListener('click', () => {
+        const slot = document.getElementById('shadow-slot');
+        slot.innerHTML = '';
+        const host = document.createElement('div');
+        const sr = host.attachShadow({ mode: 'open' });
+        sr.appendChild(createVideoJsMarkup('shadow').wrapper);
+        slot.appendChild(host);
+      });
+    </script>
+  </body>
+</html>

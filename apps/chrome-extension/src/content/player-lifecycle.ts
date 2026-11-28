@@ -18,7 +18,7 @@ import {
 } from '@subtitleme/subtitle-core';
 import { createMediaSyncController, type SyncController } from '@subtitleme/subtitle-sync';
 import type { PlayerAdapter } from './player-adapter';
-import { NativeTextTrackAdapter } from './native-text-track-adapter';
+import { createDefaultPlatformRegistry } from './adapters';
 import { PlatformRegistry } from './platform-registry';
 import {
   collectAggregatedCompatibilityDiagnostics,
@@ -75,7 +75,9 @@ export class PlayerLifecycleManager {
   public constructor(options: PlayerLifecycleOptions = {}) {
     this.platformRegistry =
       options.platformRegistry ??
-      new PlatformRegistry(options.adapter ?? new NativeTextTrackAdapter());
+      (options.adapter
+        ? new PlatformRegistry(options.adapter)
+        : createDefaultPlatformRegistry());
     this.settings = sanitizeSettings(options.initialSettings ?? DEFAULT_SETTINGS);
 
     this.detector = new PlayerDetector(
@@ -153,14 +155,25 @@ export class PlayerLifecycleManager {
   /** Local-only aggregated compatibility report across accessible frames. No cue text or URLs. */
   public getCompatibilityReport(targetPlayerId?: string): CompatibilityReport {
     const sessions = this.registry.list();
+    const toSource = (s: PlayerSession) => {
+      const primary = s.trackManager.getSelectedTrack('primary');
+      const secondary = s.trackManager.getSelectedTrack('secondary');
+      return {
+        video: s.video,
+        adapter: s.adapter,
+        hasActiveLocalSubtitle:
+          s.overlayManager.isMounted() &&
+          (primary?.source === 'local' || secondary?.source === 'local'),
+      };
+    };
     const primarySession = targetPlayerId
       ? this.registry.get(targetPlayerId) ?? null
       : this.registry.getActive() ?? sessions[0] ?? null;
     const stats = this.detector.getFrameStats();
 
     return collectAggregatedCompatibilityDiagnostics({
-      sessions,
-      primarySession,
+      sessions: sessions.map(toSource),
+      primarySession: primarySession ? toSource(primarySession) : null,
       accessibleDocuments: stats.accessibleDocuments,
       inaccessibleIframeCount: stats.inaccessibleIframeCount,
       registry: this.platformRegistry,

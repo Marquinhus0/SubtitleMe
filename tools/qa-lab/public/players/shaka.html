@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>SubtitleMe QA Lab — Shaka Player Fixture</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #0b0d12; color: #f4f5fa; font-family: system-ui, sans-serif; }
+      .shaka-video-container { position: relative; width: 720px; max-width: 100%; background: #000; border: 1px solid #283044; border-radius: 10px; overflow: hidden; margin-bottom: 12px; }
+      video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0e1320; }
+      .shaka-text-container { position: absolute; inset: 0; pointer-events: none; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 48px; }
+      .shaka-text-container span { background: rgba(0, 0, 0, 0.72); color: #fff; padding: 4px 10px; border-radius: 4px; font-size: 16px; }
+      .controls { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #283044; background: #1a2133; color: #f4f5fa; cursor: pointer; }
+      iframe { width: 760px; height: 520px; border: 1px solid #283044; border-radius: 10px; background: #0b0d12; }
+    </style>
+  </head>
+  <body>
+    <h1 id="title">QA Lab — Shaka Player Fixture</h1>
+    <div id="mount-root"></div>
+
+    <div class="controls">
+      <button id="btn-play-pause" type="button">Play / Pause</button>
+      <button id="btn-seek-3" type="button">Seek 3s</button>
+      <button id="btn-seek-10" type="button">Seek 10s</button>
+      <button id="btn-speed-2x" type="button">Speed 2x</button>
+      <button id="btn-speed-1x" type="button">Speed 1x</button>
+      <button id="btn-fullscreen" type="button">Fullscreen (.shaka-video-container)</button>
+      <button id="btn-remove" type="button">Remove Player</button>
+      <button id="btn-reinit" type="button">Reinit Player</button>
+    </div>
+
+    <script>
+      const mode = new URLSearchParams(window.location.search).get('mode') || 'custom';
+      const mountRoot = document.getElementById('mount-root');
+
+      const titles = {
+        custom: 'QA Lab — Shaka Player (UITextDisplayer Custom DOM Mode)',
+        native: 'QA Lab — Shaka Player (NativeTextDisplayer Mode)',
+        'no-tracks': 'QA Lab — Shaka Player (No Native Tracks)',
+        shadow: 'QA Lab — Shaka Player (UITextDisplayer in Open Shadow DOM)',
+        multi: 'QA Lab — Shaka Player (Multiple UITextDisplayer Instances)',
+        iframe: 'QA Lab — Shaka Player (UITextDisplayer in Same-Origin Iframe)',
+      };
+      document.getElementById('title').textContent = titles[mode] || titles.custom;
+
+      function createShakaPlayer(idSuffix, playerMode) {
+        const container = document.createElement('div');
+        container.id = `shaka-container-${idSuffix}`;
+        container.className = 'shaka-video-container';
+        container.setAttribute('data-shaka-player-container', '');
+
+        const video = document.createElement('video');
+        video.id = `shaka-video-${idSuffix}`;
+        video.setAttribute('data-shaka-player', '');
+        video.src = '/media/qa-sample-25s.webm';
+        video.controls = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+
+        if (playerMode === 'native') {
+          const tracks = [
+            { srclang: 'pt-BR', label: 'Português (Brasil)', src: '/subtitles/pt-BR.vtt', def: true },
+            { srclang: 'en', label: 'English', src: '/subtitles/en.vtt', def: false },
+            { srclang: 'es', label: 'Español', src: '/subtitles/es.vtt', def: false },
+          ];
+          for (const t of tracks) {
+            const el = document.createElement('track');
+            el.kind = 'subtitles';
+            el.srclang = t.srclang;
+            el.label = t.label;
+            el.src = t.src;
+            if (t.def) el.default = true;
+            video.appendChild(el);
+          }
+          container.appendChild(video);
+        } else if (playerMode === 'no-tracks') {
+          container.appendChild(video);
+        } else {
+          // Shaka UI default: renders captions in .shaka-text-container without populating video.textTracks
+          const textContainer = document.createElement('div');
+          textContainer.className = 'shaka-text-container';
+          textContainer.innerHTML = '<span>[Shaka UITextDisplayer custom DOM caption]</span>';
+          container.append(video, textContainer);
+        }
+
+        return { container, video };
+      }
+
+      let primary = null;
+
+      function mountMode() {
+        mountRoot.innerHTML = '';
+        primary = null;
+
+        if (mode === 'iframe') {
+          const frame = document.createElement('iframe');
+          frame.id = 'shaka-iframe';
+          frame.src = '/players/shaka.html?mode=custom';
+          mountRoot.appendChild(frame);
+          return;
+        }
+
+        if (mode === 'shadow') {
+          const host = document.createElement('div');
+          host.id = 'shaka-shadow-host';
+          const sr = host.attachShadow({ mode: 'open' });
+          const style = document.createElement('style');
+          style.textContent =
+            '.shaka-video-container { position: relative; width: 720px; max-width: 100%; background: #000; } video { display: block; width: 100%; aspect-ratio: 16 / 9; }';
+          primary = createShakaPlayer('shadow', 'custom');
+          sr.append(style, primary.container);
+          mountRoot.appendChild(host);
+          return;
+        }
+
+        if (mode === 'multi') {
+          primary = createShakaPlayer('1', 'custom');
+          const second = createShakaPlayer('2', 'custom');
+          mountRoot.append(primary.container, second.container);
+          return;
+        }
+
+        primary = createShakaPlayer('primary', mode);
+        mountRoot.appendChild(primary.container);
+      }
+
+      mountMode();
+
+      document.getElementById('btn-play-pause').addEventListener('click', () => {
+        if (!primary?.video) return;
+        if (primary.video.paused) void primary.video.play();
+        else primary.video.pause();
+      });
+      document.getElementById('btn-seek-3').addEventListener('click', () => {
+        if (primary?.video) primary.video.currentTime = 3.0;
+      });
+      document.getElementById('btn-seek-10').addEventListener('click', () => {
+        if (primary?.video) primary.video.currentTime = 10.0;
+      });
+      document.getElementById('btn-speed-2x').addEventListener('click', () => {
+        if (primary?.video) primary.video.playbackRate = 2.0;
+      });
+      document.getElementById('btn-speed-1x').addEventListener('click', () => {
+        if (primary?.video) primary.video.playbackRate = 1.0;
+      });
+      document.getElementById('btn-fullscreen').addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen();
+        } else if (primary?.container) {
+          void primary.container.requestFullscreen();
+        }
+      });
+      document.getElementById('btn-remove').addEventListener('click', () => {
+        mountRoot.innerHTML = '';
+        primary = null;
+      });
+      document.getElementById('btn-reinit').addEventListener('click', () => {
+        mountMode();
+      });
+    </script>
+  </body>
+</html>

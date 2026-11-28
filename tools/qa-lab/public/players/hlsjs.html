@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>SubtitleMe QA Lab — HLS.js Behavior Fixture</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #0b0d12; color: #f4f5fa; font-family: system-ui, sans-serif; }
+      .hls-shell { position: relative; width: 720px; max-width: 100%; background: #000; border: 1px solid #283044; border-radius: 10px; overflow: hidden; }
+      video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0e1320; }
+      .controls { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #283044; background: #1a2133; color: #f4f5fa; cursor: pointer; }
+      #quality-status { margin-top: 8px; font-size: 13px; color: #94a3b8; }
+    </style>
+  </head>
+  <body>
+    <h1>QA Lab — HLS.js Behavior Fixture (Dynamic Native TextTracks)</h1>
+    <div id="hls-container" class="hls-shell"></div>
+    <div id="quality-status">Rendition: 720p</div>
+
+    <div class="controls">
+      <button id="btn-seek-3" type="button">Seek 3s</button>
+      <button id="btn-seek-10" type="button">Seek 10s</button>
+      <button id="btn-abr-switch" type="button">Simulate ABR Quality Switch (1080p)</button>
+      <button id="btn-add-es" type="button">Dynamically Add ES Track</button>
+      <button id="btn-reinit" type="button">Reinit HLS Stream</button>
+    </div>
+
+    <script>
+      const container = document.getElementById('hls-container');
+      const statusEl = document.getElementById('quality-status');
+      let video = null;
+
+      function addProgrammaticTrack(v, lang, label, cues) {
+        const track = v.addTextTrack('subtitles', label, lang);
+        track.mode = 'hidden';
+        for (const [start, end, text] of cues) {
+          track.addCue(new VTTCue(start, end, text));
+        }
+        return track;
+      }
+
+      function initHlsVideo() {
+        container.innerHTML = '';
+        video = document.createElement('video');
+        video.id = 'hls-video';
+        video.src = '/media/qa-sample-25s.webm';
+        video.controls = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        container.appendChild(video);
+
+        // Mirrors HLS.js WebVTT subtitle injection via video.addTextTrack()
+        addProgrammaticTrack(video, 'en', 'English (HLS)', [
+          [0.5, 4.5, '[HLS EN 1] Adaptive stream initialized.'],
+          [5.0, 9.5, '[HLS EN 2] Native TextTrack cues populated dynamically.'],
+          [10.0, 14.5, '[HLS EN 3] Quality switch preserves active subtitles.'],
+        ]);
+        addProgrammaticTrack(video, 'pt-BR', 'Português (HLS)', [
+          [0.5, 4.5, '[HLS PT 1] Fluxo adaptativo inicializado.'],
+          [5.0, 9.5, '[HLS PT 2] Cues nativas adicionadas dinamicamente.'],
+          [10.0, 14.5, '[HLS PT 3] Troca de qualidade preserva legendas ativas.'],
+        ]);
+      }
+
+      initHlsVideo();
+
+      document.getElementById('btn-seek-3').addEventListener('click', () => {
+        if (video) video.currentTime = 3.0;
+      });
+      document.getElementById('btn-seek-10').addEventListener('click', () => {
+        if (video) video.currentTime = 10.0;
+      });
+      document.getElementById('btn-abr-switch').addEventListener('click', () => {
+        if (!video) return;
+        const t = video.currentTime;
+        statusEl.textContent = 'Rendition: 1080p (ABR switched)';
+        // Simulate rendition segment transition without detaching video
+        video.currentTime = t;
+      });
+      document.getElementById('btn-add-es').addEventListener('click', () => {
+        if (!video) return;
+        addProgrammaticTrack(video, 'es', 'Español (HLS)', [
+          [0.5, 4.5, '[HLS ES 1] Pista dinámica agregada en ejecución.'],
+          [5.0, 9.5, '[HLS ES 2] Subtítulos sincronizados correctamente.'],
+          [10.0, 14.5, '[HLS ES 3] Cambio de calidad verificado.'],
+        ]);
+      });
+      document.getElementById('btn-reinit').addEventListener('click', () => {
+        statusEl.textContent = 'Rendition: 720p (reinitialized)';
+        initHlsVideo();
+      });
+    </script>
+  </body>
+</html>

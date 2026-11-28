@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>SubtitleMe QA Lab — Plyr Fixture</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #0b0d12; color: #f4f5fa; font-family: system-ui, sans-serif; }
+      .plyr { position: relative; width: 720px; max-width: 100%; background: #000; border: 1px solid #283044; border-radius: 10px; overflow: hidden; }
+      .plyr__video-wrapper { position: relative; width: 100%; }
+      video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0e1320; }
+      .plyr__controls { padding: 6px 10px; background: rgba(15, 19, 32, 0.88); font-size: 12px; color: #94a3b8; }
+      .controls { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #283044; background: #1a2133; color: #f4f5fa; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <h1>QA Lab — Plyr Fixture</h1>
+    <div id="mount-root"></div>
+
+    <div class="controls">
+      <button id="btn-seek-3" type="button">Seek 3s</button>
+      <button id="btn-seek-10" type="button">Seek 10s</button>
+      <button id="btn-fullscreen" type="button">Fullscreen (.plyr)</button>
+      <button id="btn-remove" type="button">Remove Player</button>
+      <button id="btn-reinit" type="button">Reinit Player</button>
+    </div>
+
+    <script>
+      function createPlyrMarkup(idSuffix) {
+        const root = document.createElement('div');
+        root.className = 'plyr plyr--full-ui plyr--video plyr--html5';
+        root.id = `plyr-root-${idSuffix}`;
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'plyr__video-wrapper';
+
+        const video = document.createElement('video');
+        video.id = `plyr-video-${idSuffix}`;
+        video.src = '/media/qa-sample-25s.webm';
+        video.controls = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+
+        const tracks = [
+          { srclang: 'pt-BR', label: 'Português (Brasil)', src: '/subtitles/pt-BR.vtt', def: true },
+          { srclang: 'en', label: 'English', src: '/subtitles/en.vtt', def: false },
+          { srclang: 'es', label: 'Español', src: '/subtitles/es.vtt', def: false },
+        ];
+        for (const t of tracks) {
+          const el = document.createElement('track');
+          el.kind = 'subtitles';
+          el.srclang = t.srclang;
+          el.label = t.label;
+          el.src = t.src;
+          if (t.def) el.default = true;
+          video.appendChild(el);
+        }
+
+        const controls = document.createElement('div');
+        controls.className = 'plyr__controls';
+        controls.textContent = `Plyr Controls (${idSuffix})`;
+
+        wrapper.appendChild(video);
+        root.append(wrapper, controls);
+        return { root, video };
+      }
+
+      const mountRoot = document.getElementById('mount-root');
+      let current = createPlyrMarkup('primary');
+      mountRoot.appendChild(current.root);
+
+      document.getElementById('btn-seek-3').addEventListener('click', () => {
+        if (current?.video) current.video.currentTime = 3.0;
+      });
+      document.getElementById('btn-seek-10').addEventListener('click', () => {
+        if (current?.video) current.video.currentTime = 10.0;
+      });
+      document.getElementById('btn-fullscreen').addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen();
+        } else if (current?.root) {
+          void current.root.requestFullscreen();
+        }
+      });
+      document.getElementById('btn-remove').addEventListener('click', () => {
+        mountRoot.innerHTML = '';
+        current = null;
+      });
+      document.getElementById('btn-reinit').addEventListener('click', () => {
+        mountRoot.innerHTML = '';
+        current = createPlyrMarkup('reinit');
+        mountRoot.appendChild(current.root);
+      });
+    </script>
+  </body>
+</html>

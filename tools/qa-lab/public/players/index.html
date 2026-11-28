@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>SubtitleMe QA Lab — Multi-Player Adapters Hub</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #0b0d12; color: #f4f5fa; font-family: system-ui, sans-serif; }
+      a { color: #a78bfa; }
+      ul { line-height: 1.9; }
+      iframe { width: 760px; height: 520px; border: 1px solid #283044; border-radius: 10px; background: #0b0d12; }
+    </style>
+  </head>
+  <body>
+    <h1>SubtitleMe QA Lab — Sprint 26.5 Multi-Player Fixtures</h1>
+    <ul>
+      <li><a href="/players/videojs.html">Video.js Fixture</a></li>
+      <li><a href="/players/plyr.html">Plyr Fixture</a></li>
+      <li><a href="/players/hlsjs.html">HLS.js Behavior Fixture</a></li>
+      <li><a href="/players/shaka.html?mode=custom">Shaka Player (UITextDisplayer — Custom DOM)</a></li>
+      <li><a href="/players/shaka.html?mode=native">Shaka Player (NativeTextDisplayer — TextTrack)</a></li>
+    </ul>
+    <div id="iframe-host"></div>
+    <script>
+      const iframeSrc = new URLSearchParams(window.location.search).get('iframe');
+      if (iframeSrc && /^\/players\/[a-z0-9.-]+(\?mode=[a-z]+)?$/i.test(iframeSrc)) {
+        const frame = document.createElement('iframe');
+        frame.id = 'player-iframe';
+        frame.src = iframeSrc;
+        document.getElementById('iframe-host').appendChild(frame);
+      }
+    </script>
+  </body>
+</html>
