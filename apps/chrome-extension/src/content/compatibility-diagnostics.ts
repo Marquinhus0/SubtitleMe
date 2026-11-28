@@ -8,6 +8,7 @@ import type {
   FrameCompatibilitySummary,
 } from '@subtitleme/shared-types';
 import { isDocumentTopFrame } from './dom-realm';
+import { isValidOverlayContainer } from './overlay-manager';
 
 export type {
   CompatibilityReason,
@@ -24,11 +25,14 @@ export interface DiagnosticsInput {
   context?: AdapterMatchContext;
   /** Adapter already bound to the video (preferred over re-selecting). */
   adapter?: PlayerAdapter | null;
+  /** True when at least one local (.srt/.vtt) track is active on this video's overlay. */
+  hasActiveLocalSubtitle?: boolean;
 }
 
 export interface SessionDiagnosticSource {
   readonly video: HTMLVideoElement;
   readonly adapter: PlayerAdapter;
+  readonly hasActiveLocalSubtitle?: boolean;
 }
 
 export interface AggregatedDiagnosticsInput {
@@ -55,13 +59,17 @@ export function collectCompatibilityDiagnostics(input: DiagnosticsInput): Compat
     videoCount: input.videoCount,
     isTopFrame,
     adapterId: null as string | null,
+    playerName: null as string | null,
     usedFallback: false,
     textTrackCount: 0,
     subtitleTrackKinds: [] as string[],
     languages: [] as string[],
     cueCount: 0,
     overlayContainerAvailable: false,
+    localOverlayAvailable: false,
+    localOverlayActive: false,
     fullscreen: false,
+    videoElementFullscreen: false,
   };
 
   if (!video) {
@@ -77,7 +85,9 @@ export function collectCompatibilityDiagnostics(input: DiagnosticsInput): Compat
     ? { adapter: input.adapter, isFallback: registry.getFallback()?.id === input.adapter.id }
     : registry.select(video, input.context);
 
-  const fullscreen = Boolean(video.ownerDocument?.fullscreenElement);
+  const fullscreenEl = video.ownerDocument?.fullscreenElement ?? null;
+  const fullscreen = Boolean(fullscreenEl);
+  const videoElementFullscreen = fullscreenEl === video;
   if (!selection) {
     return {
       ...base,
@@ -93,7 +103,7 @@ export function collectCompatibilityDiagnostics(input: DiagnosticsInput): Compat
 
   let overlayOk: boolean;
   try {
-    overlayOk = Boolean(adapter.getOverlayContainer(video));
+    overlayOk = isValidOverlayContainer(adapter.getOverlayContainer(video), video);
   } catch {
     overlayOk = false;
   }
@@ -137,18 +147,31 @@ export function collectCompatibilityDiagnostics(input: DiagnosticsInput): Compat
     status = 'compatible';
   }
 
+  try {
+    const adapterReasons = adapter.getLimitationReasons?.(video) ?? [];
+    for (const reason of adapterReasons) {
+      if (!reasons.includes(reason)) reasons.push(reason);
+    }
+  } catch {
+    // Never break diagnostics if a custom limitation probe throws.
+  }
+
   return {
     ...base,
     status,
     videoDetected: true,
     adapterId: adapter.id,
+    playerName: adapter.playerName ?? adapter.id,
     usedFallback: selection.isFallback,
     textTrackCount,
     subtitleTrackKinds: [...kinds].sort(),
     languages: [...languages].sort(),
     cueCount,
     overlayContainerAvailable: overlayOk,
+    localOverlayAvailable: overlayOk,
+    localOverlayActive: overlayOk && Boolean(input.hasActiveLocalSubtitle),
     fullscreen,
+    videoElementFullscreen,
     reasons,
   };
 }
@@ -204,6 +227,7 @@ export function collectAggregatedCompatibilityDiagnostics(
         languages: [],
         cueCount: 0,
         adapterId: null,
+        playerName: null,
         reasons: ['no-video-detected'],
       });
       continue;
@@ -215,6 +239,7 @@ export function collectAggregatedCompatibilityDiagnostics(
         videoCount: docSessions.length,
         registry,
         adapter: s.adapter,
+        hasActiveLocalSubtitle: s.hasActiveLocalSubtitle ?? false,
         context: { isTopFrame: isTop },
       }),
     );
@@ -248,6 +273,7 @@ export function collectAggregatedCompatibilityDiagnostics(
       languages: [...languages].sort(),
       cueCount,
       adapterId: bestReport.adapterId,
+      playerName: bestReport.playerName ?? null,
       reasons: [...reasons],
     });
   }
@@ -265,6 +291,7 @@ export function collectAggregatedCompatibilityDiagnostics(
       languages: [],
       cueCount: 0,
       adapterId: null,
+      playerName: null,
       reasons: ['inaccessible-frames'],
     });
   }
@@ -282,6 +309,7 @@ export function collectAggregatedCompatibilityDiagnostics(
         videoCount: sessions.length,
         registry,
         adapter: targetSession.adapter,
+        hasActiveLocalSubtitle: targetSession.hasActiveLocalSubtitle ?? false,
         context: { isTopFrame: isDocumentTopFrame(targetSession.video.ownerDocument) },
       })
     : collectCompatibilityDiagnostics({
@@ -304,12 +332,18 @@ export function collectAggregatedCompatibilityDiagnostics(
   let totalTracks = 0;
   let totalCues = 0;
   let anyFullscreen = false;
+  let anyVideoElementFullscreen = false;
+  let anyLocalOverlayAvailable = false;
+  let anyLocalOverlayActive = false;
 
   if (allReports.length > 0) {
     for (const r of allReports) {
       totalTracks += r.textTrackCount;
       totalCues += r.cueCount;
       if (r.fullscreen) anyFullscreen = true;
+      if (r.videoElementFullscreen) anyVideoElementFullscreen = true;
+      if (r.localOverlayAvailable) anyLocalOverlayAvailable = true;
+      if (r.localOverlayActive) anyLocalOverlayActive = true;
       for (const l of r.languages) aggregatedLanguages.add(l);
       for (const k of r.subtitleTrackKinds) aggregatedKinds.add(k);
     }
@@ -337,13 +371,17 @@ export function collectAggregatedCompatibilityDiagnostics(
     videoCount: sessions.length,
     isTopFrame: primaryReport.isTopFrame,
     adapterId: bestOverallReport.adapterId,
+    playerName: bestOverallReport.playerName ?? null,
     usedFallback: bestOverallReport.usedFallback,
     textTrackCount: totalTracks,
     subtitleTrackKinds: [...aggregatedKinds].sort(),
     languages: [...aggregatedLanguages].sort(),
     cueCount: totalCues,
     overlayContainerAvailable: bestOverallReport.overlayContainerAvailable,
+    localOverlayAvailable: anyLocalOverlayAvailable,
+    localOverlayActive: anyLocalOverlayActive,
     fullscreen: anyFullscreen,
+    videoElementFullscreen: anyVideoElementFullscreen,
     reasons: [...aggregatedReasons],
     coverage,
     evaluatedFrameCount,

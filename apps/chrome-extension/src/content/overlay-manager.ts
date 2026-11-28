@@ -9,6 +9,21 @@ import { isComposedAncestor } from './player-detector';
 import { isHtmlElement } from './dom-realm';
 
 /**
+ * Validates that a candidate overlay container can safely host a Shadow DOM
+ * overlay aligned with `video` (connected, not the `<video>` element itself,
+ * and either enclosing `video` or being the owning document's `body`).
+ */
+export function isValidOverlayContainer(
+  container: HTMLElement | null | undefined,
+  video: HTMLVideoElement,
+): container is HTMLElement {
+  if (!isHtmlElement(container)) return false;
+  if (!container.isConnected) return false;
+  if (container === video) return false;
+  return isComposedAncestor(container, video) || container === video.ownerDocument?.body;
+}
+
+/**
  * Manages the Shadow DOM subtitle overlay attached to an HTMLVideoElement,
  * including fullscreen subtree re-parenting and clean restoration on exit.
  */
@@ -35,11 +50,27 @@ export class OverlayManager {
    * fullscreen transitions so the overlay stays visible inside fullscreen subtrees.
    */
   public attachToVideo(video: HTMLVideoElement, adapter: PlayerAdapter): void {
+    if (this.video === video && this.adapter === adapter) {
+      this.reconcileMountContainer();
+      return;
+    }
+    if (this.video && this.video !== video) {
+      this.video.ownerDocument.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    }
     this.video = video;
     this.adapter = adapter;
     const doc = video.ownerDocument;
     doc.addEventListener('fullscreenchange', this.onFullscreenChange);
     this.reconcileMountContainer();
+  }
+
+  /**
+   * True when the bare `<video>` element itself is fullscreen (browsers do not
+   * render child DOM overlays inside `<video>` in that state).
+   */
+  public isVideoElementFullscreen(): boolean {
+    if (!this.video) return false;
+    return this.video.ownerDocument?.fullscreenElement === this.video;
   }
 
   /**
@@ -85,14 +116,30 @@ export class OverlayManager {
     const doc = this.video.ownerDocument;
     const fsEl = doc.fullscreenElement;
 
-    let targetContainer: HTMLElement;
-    if (isHtmlElement(fsEl) && fsEl !== this.video && isComposedAncestor(fsEl, this.video)) {
+    const isWrapperFullscreen = Boolean(
+      isHtmlElement(fsEl) && fsEl !== this.video && isComposedAncestor(fsEl, this.video),
+    );
+
+    let targetContainer: HTMLElement | null = null;
+    if (isWrapperFullscreen && isHtmlElement(fsEl)) {
       targetContainer = fsEl;
     } else {
-      targetContainer = this.adapter.getOverlayContainer(this.video);
+      const candidate = this.adapter.getOverlayContainer(this.video);
+      if (isValidOverlayContainer(candidate, this.video)) {
+        targetContainer = candidate;
+      } else if (isValidOverlayContainer(doc.body, this.video)) {
+        targetContainer = doc.body;
+      }
     }
 
-    if (targetContainer !== this.currentContainer || !this.renderer.isMounted()) {
+    if (!targetContainer) return;
+
+    const needsMount =
+      targetContainer !== this.currentContainer ||
+      !this.currentContainer?.isConnected ||
+      !this.renderer.isMounted();
+
+    if (needsMount) {
       try {
         this.mountIntoContainer(targetContainer);
       } catch {
@@ -107,9 +154,34 @@ export class OverlayManager {
           return;
         }
       }
-      if (this.lastSnapshot && this.lastRenderOptions) {
-        this.renderer.render(this.lastSnapshot, this.lastRenderOptions);
-      }
+    }
+
+    this.applyFullscreenHostStyles(isWrapperFullscreen);
+
+    if (this.lastSnapshot && this.lastRenderOptions) {
+      this.renderer.render(this.lastSnapshot, this.lastRenderOptions);
+    }
+  }
+
+  private applyFullscreenHostStyles(isWrapperFullscreen: boolean): void {
+    const host = this.renderer.getHostElement();
+    if (!host) return;
+    if (isWrapperFullscreen) {
+      host.style.position = 'fixed';
+      host.style.inset = '0';
+      host.style.width = '100%';
+      host.style.height = '100%';
+      host.style.zIndex = '2147483647';
+      host.style.transform = 'translateZ(0)';
+      host.style.pointerEvents = 'none';
+    } else {
+      host.style.position = '';
+      host.style.inset = '';
+      host.style.width = '';
+      host.style.height = '';
+      host.style.zIndex = '';
+      host.style.transform = '';
+      host.style.pointerEvents = '';
     }
   }
 

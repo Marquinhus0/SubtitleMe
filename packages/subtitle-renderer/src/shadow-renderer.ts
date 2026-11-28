@@ -30,10 +30,13 @@ const OVERLAY_BASE_CSS = `
 :host {
   position: absolute;
   inset: 0;
-  z-index: 2147483640;
+  z-index: 2147483647;
   pointer-events: none;
   overflow: hidden;
   display: block;
+  transform: translateZ(0);
+  will-change: transform;
+  isolation: isolate;
 }
 
 .sm-stage {
@@ -146,10 +149,15 @@ export function createShadowSubtitleRenderer(
   const updateContainerMetrics = (): void => {
     if (!containerEl || !stageEl) return;
     const width = containerEl.clientWidth;
+    const isFullscreen = Boolean(containerEl.ownerDocument?.fullscreenElement);
     if (width > 0) {
       // Gently adapt scale for very compact embedded players while keeping 1.0x on standard viewports
       scaleFactor = width < 480 ? Math.max(0.7, width / 480) : 1;
-      stageEl.style.padding = width < 480 ? '4% 4%' : '5% 6%';
+      if (isFullscreen) {
+        stageEl.style.padding = '5% 6% max(8%, 72px) 6%';
+      } else {
+        stageEl.style.padding = width < 480 ? '4% 4%' : '5% 6%';
+      }
     }
   };
 

@@ -47,7 +47,8 @@ export type CompatibilityReason =
   | 'no-cues-loaded'
   | 'overlay-container-unavailable'
   | 'text-tracks-inaccessible'
-  | 'inaccessible-frames';
+  | 'inaccessible-frames'
+  | 'custom-caption-renderer';
 
 export type CoverageStatus = 'complete' | 'partial';
 
@@ -66,6 +67,7 @@ export interface FrameCompatibilitySummary {
   readonly languages: string[];
   readonly cueCount: number;
   readonly adapterId: string | null;
+  readonly playerName?: string | null;
   readonly reasons: CompatibilityReason[];
 }
 
@@ -79,13 +81,17 @@ export interface CompatibilityReport {
   readonly videoCount: number;
   readonly isTopFrame: boolean;
   readonly adapterId: string | null;
+  readonly playerName?: string | null;
   readonly usedFallback: boolean;
   readonly textTrackCount: number;
   readonly subtitleTrackKinds: string[];
   readonly languages: string[];
   readonly cueCount: number;
   readonly overlayContainerAvailable: boolean;
+  readonly localOverlayAvailable?: boolean;
+  readonly localOverlayActive?: boolean;
   readonly fullscreen: boolean;
+  readonly videoElementFullscreen?: boolean;
   readonly reasons: CompatibilityReason[];
   readonly coverage?: CoverageStatus;
   readonly evaluatedFrameCount?: number;

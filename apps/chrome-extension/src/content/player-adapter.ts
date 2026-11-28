@@ -1,4 +1,8 @@
-import type { NativeTrackSummary, SubtitleTrack } from '@subtitleme/shared-types';
+import type {
+  CompatibilityReason,
+  NativeTrackSummary,
+  SubtitleTrack,
+} from '@subtitleme/shared-types';
 
 /** Local, privacy-safe context available when matching an adapter (no URL/hostname). */
 export interface AdapterMatchContext {
@@ -11,6 +15,8 @@ export interface AdapterMatchContext {
  */
 export interface PlayerAdapter {
   readonly id: string;
+  /** Human-readable player identification for local diagnostics (never a URL/hostname). */
+  readonly playerName?: string;
   /** Higher values are consulted first by the PlatformRegistry. Defaults to 0. */
   readonly priority?: number;
   matches(video: HTMLVideoElement, context?: AdapterMatchContext): boolean;
@@ -21,6 +27,8 @@ export interface PlayerAdapter {
     index: number,
     playerId: string,
   ): SubtitleTrack;
+  /** Optional player-specific limitation hints observed solely from public DOM state. */
+  getLimitationReasons?(video: HTMLVideoElement): CompatibilityReason[];
 }
 
 export {

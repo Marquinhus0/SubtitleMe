@@ -69,9 +69,11 @@ export function convertNativeTrackToSubtitleTrack(
  * Also acts as the generic fallback of the PlatformRegistry.
  */
 export class NativeTextTrackAdapter implements PlayerAdapter {
-  public readonly id = 'html5-generic';
+  public readonly id: string = 'html5-generic';
 
-  public readonly priority = 0;
+  public readonly playerName: string = 'HTML5 Native';
+
+  public readonly priority: number = 0;
 
   public matches(video: HTMLVideoElement, _context?: AdapterMatchContext): boolean {
     return isHtmlVideoElement(video);
