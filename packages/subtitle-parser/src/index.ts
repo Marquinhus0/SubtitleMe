@@ -90,6 +90,7 @@ export function createSubtitleParser(): SubtitleParser {
 export { detectSubtitleFormat } from './detect-format';
 export { parseSrt, type SrtParseOptions } from './srt-parser';
 export { parseVtt, type VttParseOptions } from './vtt-parser';
+export { parseTtml, parseTtmlTimestampMs } from './ttml-parser';
 export {
   formatTimestamp,
   normalizeTimestamp,
