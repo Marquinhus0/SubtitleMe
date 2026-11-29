@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -9,7 +10,7 @@ import { resolveChromeExecutable } from './chrome-extension.mjs';
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(currentDir, '../..');
 const localContentBundlePath = resolve(repoRoot, 'apps/chrome-extension/dist/content/index.js');
-const screenshotDir = resolve(repoRoot, 'docs/screenshots');
+const screenshotDir = resolve(tmpdir(), 'subtitleme-qa-lab-evidence');
 
 async function run() {
   const { executablePath, source } = resolveChromeExecutable();
@@ -207,11 +208,12 @@ async function run() {
         syncChecks.push({ seekBtn, expectedCueNum, ...pair });
       }
 
-      // Capture real visual evidence screenshot of Local QA Lab + dual-subtitle overlay
+      // Capture visual evidence screenshot into a unique temporary path (AUD-29.3-06)
       mkdirSync(screenshotDir, { recursive: true });
       await extPage.click('#btn-seek-mid');
       await extPage.waitForTimeout(200);
-      await extPage.screenshot({ path: resolve(screenshotDir, 'qa-lab-evidence.png') });
+      const evidenceFile = resolve(screenshotDir, `qa-lab-evidence-${Date.now()}-${process.pid}.png`);
+      await extPage.screenshot({ path: evidenceFile });
 
       extensionIntegration = {
         executed: true,

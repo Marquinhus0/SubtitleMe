@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>SubtitleMe QA Lab — Prime Video Pilot Fixture</title>
+    <style>
+      body { margin: 0; padding: 24px; background: #0b0d12; color: #f4f5fa; font-family: system-ui, sans-serif; }
+      .draper-player-container, #dv-web-player { position: relative; width: 720px; max-width: 100%; background: #000; border: 1px solid #283044; border-radius: 10px; overflow: hidden; margin-bottom: 12px; }
+      .draper-player-container { opacity: 0.35; }
+      .atvwebplayersdk-video-surface { position: relative; width: 100%; }
+      video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0e1320; }
+      .controls { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #283044; background: #1a2133; color: #f4f5fa; cursor: pointer; }
+      #episode-label { margin: 8px 0; font-size: 13px; color: #94a3b8; }
+    </style>
+  </head>
+  <body>
+    <h1>QA Lab — Prime Video Pilot Fixture (Observed Structure)</h1>
+    <div id="episode-label">Episode 1 (SPA route: /detail/ep-1)</div>
+
+    <!-- Idle background/catalog placeholder video observed in Prime Video DOM (readyState = 0) -->
+    <div class="draper-player-container">
+      <div class="atvwebplayersdk-video-surface">
+        <div>
+          <video id="prime-idle-video" muted playsinline preload="none"></video>
+        </div>
+      </div>
+    </div>
+
+    <!-- Active Prime Video playback container (#dv-web-player) -->
+    <div id="mount-root"></div>
+
+    <div class="controls">
+      <button id="btn-play-pause" type="button">Play / Pause</button>
+      <button id="btn-seek-3" type="button">Seek 3s</button>
+      <button id="btn-seek-10" type="button">Seek 10s</button>
+      <button id="btn-speed-2x" type="button">Speed 2x</button>
+      <button id="btn-fullscreen" type="button">Fullscreen (#dv-web-player)</button>
+      <button id="btn-next-episode" type="button">Next Episode (SPA video replace)</button>
+      <button id="btn-reconstruct" type="button">Reconstruct Player Container</button>
+    </div>
+
+    <script>
+      const mountRoot = document.getElementById('mount-root');
+      const episodeLabel = document.getElementById('episode-label');
+      let episodeNum = 1;
+      let activeContainer = null;
+      let activeVideo = null;
+
+      function createActivePlayer(ep) {
+        const root = document.createElement('div');
+        root.id = 'dv-web-player';
+        root.className = 'dv-player-fullscreen';
+
+        const surface = document.createElement('div');
+        surface.className = 'atvwebplayersdk-video-surface';
+
+        const inner = document.createElement('div');
+        const video = document.createElement('video');
+        video.id = `prime-active-video-ep${ep}`;
+        video.src = '/media/qa-sample-25s.webm';
+        video.controls = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+
+        inner.appendChild(video);
+        surface.appendChild(inner);
+        root.appendChild(surface);
+        return { root, video };
+      }
+
+      function mountPlayer(ep) {
+        mountRoot.innerHTML = '';
+        const created = createActivePlayer(ep);
+        activeContainer = created.root;
+        activeVideo = created.video;
+        mountRoot.appendChild(activeContainer);
+        episodeLabel.textContent = `Episode ${ep} (SPA route: /detail/ep-${ep})`;
+      }
+
+      mountPlayer(1);
+
+      document.getElementById('btn-play-pause').addEventListener('click', () => {
+        if (!activeVideo) return;
+        if (activeVideo.paused) void activeVideo.play();
+        else activeVideo.pause();
+      });
+      document.getElementById('btn-seek-3').addEventListener('click', () => {
+        if (activeVideo) activeVideo.currentTime = 3.0;
+      });
+      document.getElementById('btn-seek-10').addEventListener('click', () => {
+        if (activeVideo) activeVideo.currentTime = 10.0;
+      });
+      document.getElementById('btn-speed-2x').addEventListener('click', () => {
+        if (activeVideo) activeVideo.playbackRate = 2.0;
+      });
+      document.getElementById('btn-fullscreen').addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen();
+        } else if (activeContainer) {
+          void activeContainer.requestFullscreen();
+        }
+      });
+      document.getElementById('btn-next-episode').addEventListener('click', () => {
+        episodeNum += 1;
+        window.history.pushState({ ep: episodeNum }, '', `?ep=${episodeNum}`);
+        mountPlayer(episodeNum);
+      });
+      document.getElementById('btn-reconstruct').addEventListener('click', () => {
+        mountRoot.innerHTML = '';
+        activeContainer = null;
+        activeVideo = null;
+        setTimeout(() => mountPlayer(episodeNum), 60);
+      });
+    </script>
+  </body>
+</html>

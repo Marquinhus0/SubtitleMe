@@ -60,9 +60,16 @@ afterEach(() => {
 });
 
 describe('Sprint 26.5 Multi-Player Adapters', () => {
-  it('registers Video.js, Plyr, and Shaka above html5-generic fallback in deterministic priority order', () => {
+  it('registers Video.js, Netflix, Prime Video, Plyr, and Shaka above html5-generic fallback in deterministic priority order', () => {
     const registry = createDefaultPlatformRegistry();
-    expect(registry.list().map((a) => a.id)).toEqual(['videojs', 'plyr', 'shaka-player']);
+    expect(registry.list().map((a) => a.id)).toEqual([
+      'videojs',
+      'netflix',
+      'prime-video',
+      'max',
+      'plyr',
+      'shaka-player',
+    ]);
     expect(registry.getFallback()?.id).toBe('html5-generic');
   });
 
