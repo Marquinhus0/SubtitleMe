@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type { SubtitleSlot } from '@subtitleme/shared-types';
 import type { StorageErrorCode } from '@subtitleme/subtitle-storage';
 import { useSettingsStore } from '../stores/settings.store';
@@ -58,6 +58,136 @@ async function onSelectLocalRecord(slot: SubtitleSlot, event: Event): Promise<vo
   await subtitleStore.refreshPlayerStatus();
 }
 
+const NETFLIX_ORIGIN_PATTERN = '*://*.netflix.com/*';
+const PRIME_ORIGIN_PATTERN = '*://*.primevideo.com/*';
+const MAX_ORIGIN_PATTERNS = ['*://*.max.com/*', '*://*.hbomax.com/*'];
+const activeTabId = ref<number | null>(null);
+const activeTabHost = ref<string>('');
+const netflixPermissionGranted = ref(false);
+const netflixNeedsReload = ref(false);
+const primePermissionGranted = ref(false);
+const primeNeedsReload = ref(false);
+const maxPermissionGranted = ref(false);
+const maxNeedsReload = ref(false);
+
+const isNetflixTab = computed(() => {
+  const host = activeTabHost.value || subtitleStore.playerStatus?.hostname || '';
+  return host === 'netflix.com' || host.endsWith('.netflix.com');
+});
+
+const isPrimeVideoTab = computed(() => {
+  const host = activeTabHost.value || subtitleStore.playerStatus?.hostname || '';
+  return host === 'primevideo.com' || host.endsWith('.primevideo.com');
+});
+
+const isMaxTab = computed(() => {
+  const host = activeTabHost.value || subtitleStore.playerStatus?.hostname || '';
+  return (
+    host === 'max.com' ||
+    host.endsWith('.max.com') ||
+    host === 'hbomax.com' ||
+    host.endsWith('.hbomax.com')
+  );
+});
+
+const hasCapturedOttTracks = computed(
+  () => (subtitleStore.playerStatus?.nativeTracks.length ?? 0) > 0,
+);
+
+async function refreshOttPermissionStates(): Promise<void> {
+  if (typeof chrome === 'undefined') return;
+  try {
+    if (chrome.tabs?.query) {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = tabs[0];
+      activeTabId.value = tab?.id ?? null;
+      if (tab?.url) {
+        activeTabHost.value = new URL(tab.url).hostname;
+      }
+    }
+    if (chrome.permissions?.contains) {
+      const [hasNetflix, hasPrime, hasMax] = await Promise.all([
+        chrome.permissions.contains({ origins: [NETFLIX_ORIGIN_PATTERN] }),
+        chrome.permissions.contains({ origins: [PRIME_ORIGIN_PATTERN] }),
+        chrome.permissions.contains({ origins: MAX_ORIGIN_PATTERNS }),
+      ]);
+      netflixPermissionGranted.value = hasNetflix;
+      primePermissionGranted.value = hasPrime;
+      maxPermissionGranted.value = hasMax;
+    }
+  } catch {
+    // Ignore in non-extension test environments
+  }
+}
+
+async function enableOttNative(platform: 'netflix' | 'prime' | 'max'): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.permissions?.request) return;
+  const origins =
+    platform === 'netflix'
+      ? [NETFLIX_ORIGIN_PATTERN]
+      : platform === 'prime'
+        ? [PRIME_ORIGIN_PATTERN]
+        : MAX_ORIGIN_PATTERNS;
+  try {
+    const granted = await chrome.permissions.request({ origins });
+    if (platform === 'netflix') {
+      netflixPermissionGranted.value = granted;
+      if (granted) netflixNeedsReload.value = true;
+    } else if (platform === 'prime') {
+      primePermissionGranted.value = granted;
+      if (granted) primeNeedsReload.value = true;
+    } else {
+      maxPermissionGranted.value = granted;
+      if (granted) maxNeedsReload.value = true;
+    }
+  } catch {
+    // User dismissed or permission unavailable
+  }
+}
+
+async function revokeOttNative(platform: 'netflix' | 'prime' | 'max'): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.permissions?.remove) return;
+  const origins =
+    platform === 'netflix'
+      ? [NETFLIX_ORIGIN_PATTERN]
+      : platform === 'prime'
+        ? [PRIME_ORIGIN_PATTERN]
+        : MAX_ORIGIN_PATTERNS;
+  try {
+    const removed = await chrome.permissions.remove({ origins });
+    if (removed) {
+      if (platform === 'netflix') {
+        netflixPermissionGranted.value = false;
+        netflixNeedsReload.value = false;
+      } else if (platform === 'prime') {
+        primePermissionGranted.value = false;
+        primeNeedsReload.value = false;
+      } else {
+        maxPermissionGranted.value = false;
+        maxNeedsReload.value = false;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+async function reloadActiveTab(platform: 'netflix' | 'prime' | 'max'): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.tabs?.reload || activeTabId.value === null) return;
+  try {
+    await chrome.tabs.reload(activeTabId.value);
+    if (platform === 'netflix') {
+      netflixNeedsReload.value = false;
+    } else if (platform === 'prime') {
+      primeNeedsReload.value = false;
+    } else {
+      maxNeedsReload.value = false;
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 function openOptions(): void {
   if (typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage) {
     chrome.runtime.openOptionsPage();
@@ -69,6 +199,7 @@ onMounted(async () => {
     settingsStore.initialize(),
     subtitleStore.loadSubtitles(),
     subtitleStore.refreshPlayerStatus(),
+    refreshOttPermissionStates(),
   ]);
 });
 </script>
@@ -127,6 +258,183 @@ onMounted(async () => {
     />
 
     <CompatibilityPanel :report="subtitleStore.compatibilityReport" />
+
+    <!-- Opt-in Netflix Native Dual Subtitles Card (ADR-001) -->
+    <section
+      v-if="isNetflixTab"
+      data-testid="netflix-optin-card"
+      class="sm-card flex flex-col gap-2 p-3"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-semibold" style="color: var(--sm-text-primary)">
+          {{ t('popup.netflixOptInTitle') }}
+        </h2>
+        <span v-if="netflixPermissionGranted" class="sm-badge sm-badge-success">
+          {{ t('popup.netflixActiveBadge') }}
+        </span>
+      </div>
+
+      <template v-if="!netflixPermissionGranted">
+        <p class="text-[11px]" style="color: var(--sm-text-secondary)">
+          {{ t('popup.netflixOptInDesc') }}
+        </p>
+        <button
+          type="button"
+          class="sm-btn sm-btn-primary w-full py-1.5 text-xs"
+          data-testid="netflix-enable-btn"
+          @click="enableOttNative('netflix')"
+        >
+          {{ t('popup.netflixEnableBtn') }}
+        </button>
+      </template>
+
+      <template v-else>
+        <p
+          v-if="netflixNeedsReload || !hasCapturedOttTracks"
+          class="text-[11px]"
+          style="color: var(--sm-text-secondary)"
+        >
+          {{ t('popup.netflixReloadHint') }}
+        </p>
+        <div class="flex items-center gap-2">
+          <button
+            v-if="netflixNeedsReload || !hasCapturedOttTracks"
+            type="button"
+            class="sm-btn sm-btn-primary flex-1 py-1.5 text-xs"
+            data-testid="netflix-reload-btn"
+            @click="reloadActiveTab('netflix')"
+          >
+            {{ t('popup.netflixReloadBtn') }}
+          </button>
+          <button
+            type="button"
+            class="sm-btn sm-btn-ghost px-2.5 py-1.5 text-xs"
+            data-testid="netflix-revoke-btn"
+            @click="revokeOttNative('netflix')"
+          >
+            {{ t('popup.netflixRevokeBtn') }}
+          </button>
+        </div>
+      </template>
+    </section>
+
+    <!-- Opt-in Prime Video Native Dual Subtitles Card (ADR-001) -->
+    <section
+      v-if="isPrimeVideoTab"
+      data-testid="prime-optin-card"
+      class="sm-card flex flex-col gap-2 p-3"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-semibold" style="color: var(--sm-text-primary)">
+          {{ t('popup.primeOptInTitle') }}
+        </h2>
+        <span v-if="primePermissionGranted" class="sm-badge sm-badge-success">
+          {{ t('popup.primeActiveBadge') }}
+        </span>
+      </div>
+
+      <template v-if="!primePermissionGranted">
+        <p class="text-[11px]" style="color: var(--sm-text-secondary)">
+          {{ t('popup.primeOptInDesc') }}
+        </p>
+        <button
+          type="button"
+          class="sm-btn sm-btn-primary w-full py-1.5 text-xs"
+          data-testid="prime-enable-btn"
+          @click="enableOttNative('prime')"
+        >
+          {{ t('popup.primeEnableBtn') }}
+        </button>
+      </template>
+
+      <template v-else>
+        <p
+          v-if="primeNeedsReload || !hasCapturedOttTracks"
+          class="text-[11px]"
+          style="color: var(--sm-text-secondary)"
+        >
+          {{ t('popup.primeReloadHint') }}
+        </p>
+        <div class="flex items-center gap-2">
+          <button
+            v-if="primeNeedsReload || !hasCapturedOttTracks"
+            type="button"
+            class="sm-btn sm-btn-primary flex-1 py-1.5 text-xs"
+            data-testid="prime-reload-btn"
+            @click="reloadActiveTab('prime')"
+          >
+            {{ t('popup.primeReloadBtn') }}
+          </button>
+          <button
+            type="button"
+            class="sm-btn sm-btn-ghost px-2.5 py-1.5 text-xs"
+            data-testid="prime-revoke-btn"
+            @click="revokeOttNative('prime')"
+          >
+            {{ t('popup.netflixRevokeBtn') }}
+          </button>
+        </div>
+      </template>
+    </section>
+
+    <!-- Opt-in Max / HBO Max Native Dual Subtitles Card (ADR-001) -->
+    <section
+      v-if="isMaxTab"
+      data-testid="max-optin-card"
+      class="sm-card flex flex-col gap-2 p-3"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-semibold" style="color: var(--sm-text-primary)">
+          {{ t('popup.maxOptInTitle') }}
+        </h2>
+        <span v-if="maxPermissionGranted" class="sm-badge sm-badge-success">
+          {{ t('popup.maxActiveBadge') }}
+        </span>
+      </div>
+
+      <template v-if="!maxPermissionGranted">
+        <p class="text-[11px]" style="color: var(--sm-text-secondary)">
+          {{ t('popup.maxOptInDesc') }}
+        </p>
+        <button
+          type="button"
+          class="sm-btn sm-btn-primary w-full py-1.5 text-xs"
+          data-testid="max-enable-btn"
+          @click="enableOttNative('max')"
+        >
+          {{ t('popup.maxEnableBtn') }}
+        </button>
+      </template>
+
+      <template v-else>
+        <p
+          v-if="maxNeedsReload || !hasCapturedOttTracks"
+          class="text-[11px]"
+          style="color: var(--sm-text-secondary)"
+        >
+          {{ t('popup.maxReloadHint') }}
+        </p>
+        <div class="flex items-center gap-2">
+          <button
+            v-if="maxNeedsReload || !hasCapturedOttTracks"
+            type="button"
+            class="sm-btn sm-btn-primary flex-1 py-1.5 text-xs"
+            data-testid="max-reload-btn"
+            @click="reloadActiveTab('max')"
+          >
+            {{ t('popup.maxReloadBtn') }}
+          </button>
+          <button
+            type="button"
+            class="sm-btn sm-btn-ghost px-2.5 py-1.5 text-xs"
+            data-testid="max-revoke-btn"
+            @click="revokeOttNative('max')"
+          >
+            {{ t('popup.netflixRevokeBtn') }}
+          </button>
+        </div>
+      </template>
+    </section>
 
     <!-- Primary Subtitle Card -->
     <section class="sm-card flex flex-col gap-2.5 p-3">

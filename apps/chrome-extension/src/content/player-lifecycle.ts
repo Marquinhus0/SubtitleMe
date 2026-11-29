@@ -26,6 +26,9 @@ import {
 } from './compatibility-diagnostics';
 import { isDocumentTopFrame } from './dom-realm';
 import { PlayerDetector, isComposedAncestor } from './player-detector';
+import { MaxTrackBridge } from './max-bridge';
+import { NetflixTrackBridge } from './netflix-bridge';
+import { PrimeVideoTrackBridge } from './prime-video-bridge';
 import { NativeSubtitleObserver } from './subtitle-observer';
 import { OverlayManager } from './overlay-manager';
 
@@ -36,6 +39,9 @@ export interface PlayerSession extends DisposableSession {
   readonly syncController: SyncController;
   readonly overlayManager: OverlayManager;
   readonly nativeObserver: NativeSubtitleObserver;
+  readonly netflixBridge?: NetflixTrackBridge;
+  readonly primeBridge?: PrimeVideoTrackBridge;
+  readonly maxBridge?: MaxTrackBridge;
   readonly adapter: PlayerAdapter;
   readonly manualSelections: { primary: boolean; secondary: boolean };
   nativeSummaries: NativeTrackSummary[];
@@ -220,6 +226,7 @@ export class PlayerLifecycleManager {
 
     const onSourceChange = (): void => {
       session.nativeObserver.refresh();
+      session.overlayManager.reconcileMountContainer();
       session.syncController.forceSync();
     };
 
@@ -228,11 +235,68 @@ export class PlayerLifecycleManager {
       adapter,
       playerId,
       (update) => {
+        // Do not overwrite OTT-captured native tracks with empty HTML5 video.textTracks
+        if (
+          (session.netflixBridge?.hasDiscoveredTracks() ||
+            session.primeBridge?.hasDiscoveredTracks() ||
+            session.maxBridge?.hasDiscoveredTracks()) &&
+          update.tracks.length === 0
+        ) {
+          return;
+        }
         session.nativeSummaries = update.summaries;
         this.applyNativeTracksToSession(session, update.tracks);
       },
       { suppressNativeShowing: this.settings.general.enabled },
     );
+
+    const netflixBridge =
+      adapter.id === 'netflix'
+        ? new NetflixTrackBridge(video, playerId, {
+            onTracksDiscovered: (update) => {
+              session.nativeSummaries = update.summaries;
+              this.applyNativeTracksToSession(session, update.tracks);
+              this.ensureSelectedOttTracksLoaded(session);
+            },
+            onTrackCuesLoaded: (trackId, cues) => {
+              session.trackManager.updateTrack(trackId, { cues });
+              session.syncController.forceSync();
+              session.renderCurrent();
+            },
+          })
+        : undefined;
+
+    const primeBridge =
+      adapter.id === 'prime-video'
+        ? new PrimeVideoTrackBridge(video, playerId, {
+            onTracksDiscovered: (update) => {
+              session.nativeSummaries = update.summaries;
+              this.applyNativeTracksToSession(session, update.tracks);
+              this.ensureSelectedOttTracksLoaded(session);
+            },
+            onTrackCuesLoaded: (trackId, cues) => {
+              session.trackManager.updateTrack(trackId, { cues });
+              session.syncController.forceSync();
+              session.renderCurrent();
+            },
+          })
+        : undefined;
+
+    const maxBridge =
+      adapter.id === 'max'
+        ? new MaxTrackBridge(video, playerId, {
+            onTracksDiscovered: (update) => {
+              session.nativeSummaries = update.summaries;
+              this.applyNativeTracksToSession(session, update.tracks);
+              this.ensureSelectedOttTracksLoaded(session);
+            },
+            onTrackCuesLoaded: (trackId, cues) => {
+              session.trackManager.updateTrack(trackId, { cues });
+              session.syncController.forceSync();
+              session.renderCurrent();
+            },
+          })
+        : undefined;
 
     const session: PlayerSession = {
       playerId,
@@ -241,6 +305,9 @@ export class PlayerLifecycleManager {
       syncController,
       overlayManager,
       nativeObserver,
+      ...(netflixBridge ? { netflixBridge } : {}),
+      ...(primeBridge ? { primeBridge } : {}),
+      ...(maxBridge ? { maxBridge } : {}),
       adapter,
       manualSelections: { primary: false, secondary: false },
       nativeSummaries: [],
@@ -255,6 +322,9 @@ export class PlayerLifecycleManager {
         } catch {
           // Ignore if iframe document was unloaded
         }
+        netflixBridge?.dispose();
+        primeBridge?.dispose();
+        maxBridge?.dispose();
         nativeObserver.dispose();
         syncController.dispose();
         overlayManager.dispose();
@@ -277,6 +347,9 @@ export class PlayerLifecycleManager {
       this.applySettingsToSession(session);
       this.applyLocalTracksToSession(session);
       nativeObserver.start();
+      netflixBridge?.start();
+      primeBridge?.start();
+      maxBridge?.start();
       syncController.start();
     } catch {
       // Isolate errors in a single frame/video so the main page and other frames keep working
@@ -506,6 +579,7 @@ export class PlayerLifecycleManager {
     if (message.type === 'SET_PRIMARY_TRACK') {
       session.manualSelections.primary = message.payload.trackId !== null;
       session.trackManager.selectTrack('primary', message.payload.trackId);
+      this.ensureSelectedOttTracksLoaded(session);
       session.syncController.forceSync();
       return { ...baseOk, type: 'ACK' };
     }
@@ -513,6 +587,7 @@ export class PlayerLifecycleManager {
     if (message.type === 'SET_SECONDARY_TRACK') {
       session.manualSelections.secondary = message.payload.trackId !== null;
       session.trackManager.selectTrack('secondary', message.payload.trackId);
+      this.ensureSelectedOttTracksLoaded(session);
       session.syncController.forceSync();
       return { ...baseOk, type: 'ACK' };
     }
@@ -520,6 +595,7 @@ export class PlayerLifecycleManager {
     if (message.type === 'SELECT_TRACK') {
       session.manualSelections[message.payload.slot] = message.payload.trackId !== null;
       session.trackManager.selectTrack(message.payload.slot, message.payload.trackId);
+      this.ensureSelectedOttTracksLoaded(session);
       session.syncController.forceSync();
       return { ...baseOk, type: 'ACK' };
     }
@@ -545,13 +621,46 @@ export class PlayerLifecycleManager {
     };
   }
 
+  private ensureSelectedOttTracksLoaded(session: PlayerSession): void {
+    const primary = session.trackManager.getSelectedTrack('primary');
+    const secondary = session.trackManager.getSelectedTrack('secondary');
+    if (session.netflixBridge) {
+      if (primary?.source === 'player') {
+        void session.netflixBridge.ensureTrackLoaded(primary.id);
+      }
+      if (secondary?.source === 'player') {
+        void session.netflixBridge.ensureTrackLoaded(secondary.id);
+      }
+    }
+    if (session.primeBridge) {
+      if (primary?.source === 'player') {
+        void session.primeBridge.ensureTrackLoaded(primary.id);
+      }
+      if (secondary?.source === 'player') {
+        void session.primeBridge.ensureTrackLoaded(secondary.id);
+      }
+    }
+    if (session.maxBridge) {
+      if (primary?.source === 'player') {
+        void session.maxBridge.ensureTrackLoaded(primary.id);
+      }
+      if (secondary?.source === 'player') {
+        void session.maxBridge.ensureTrackLoaded(secondary.id);
+      }
+    }
+  }
+
   private applySettingsToSession(session: PlayerSession): void {
     session.nativeObserver.setSuppressionEnabled(this.settings.general.enabled);
+    session.netflixBridge?.setNativeVisualSuppression(this.settings.general.enabled);
+    session.primeBridge?.setNativeVisualSuppression(this.settings.general.enabled);
+    session.maxBridge?.setNativeVisualSuppression(this.settings.general.enabled);
     session.trackManager.setOrder(this.settings.general.subtitleOrder);
     session.trackManager.setTrackOffset('primary', this.settings.sync.primaryOffsetMs);
     session.trackManager.setTrackOffset('secondary', this.settings.sync.secondaryOffsetMs);
     session.trackManager.setTrackEnabled('primary', this.settings.general.primaryEnabled);
     session.trackManager.setTrackEnabled('secondary', this.settings.general.secondaryEnabled);
+    this.ensureSelectedOttTracksLoaded(session);
     session.syncController.forceSync();
     session.renderCurrent();
   }
@@ -701,17 +810,29 @@ export class PlayerLifecycleManager {
       }
     }
 
-    if (this.localPrimaryId) {
-      const targetId = `runtime:${session.playerId}:local:${this.localPrimaryId}`;
-      if (incomingRuntimeIds.has(targetId)) {
-        session.trackManager.selectTrack('primary', targetId);
-      }
+    const nextPrimaryTarget = this.localPrimaryId
+      ? `runtime:${session.playerId}:local:${this.localPrimaryId}`
+      : null;
+    const nextSecondaryTarget = this.localSecondaryId
+      ? `runtime:${session.playerId}:local:${this.localSecondaryId}`
+      : null;
+
+    // Clear previous local selections first so deselecting a slot works and swapping
+    // a local track between primary and secondary never collides in TrackManager.
+    const currentPrimary = session.trackManager.getSelectedTrack('primary');
+    const currentSecondary = session.trackManager.getSelectedTrack('secondary');
+    if (currentPrimary?.source === 'local' && currentPrimary.id !== nextPrimaryTarget) {
+      session.trackManager.selectTrack('primary', null);
     }
-    if (this.localSecondaryId) {
-      const targetId = `runtime:${session.playerId}:local:${this.localSecondaryId}`;
-      if (incomingRuntimeIds.has(targetId)) {
-        session.trackManager.selectTrack('secondary', targetId);
-      }
+    if (currentSecondary?.source === 'local' && currentSecondary.id !== nextSecondaryTarget) {
+      session.trackManager.selectTrack('secondary', null);
+    }
+
+    if (nextPrimaryTarget && incomingRuntimeIds.has(nextPrimaryTarget)) {
+      session.trackManager.selectTrack('primary', nextPrimaryTarget);
+    }
+    if (nextSecondaryTarget && incomingRuntimeIds.has(nextSecondaryTarget)) {
+      session.trackManager.selectTrack('secondary', nextSecondaryTarget);
     }
 
     this.applySettingsToSession(session);

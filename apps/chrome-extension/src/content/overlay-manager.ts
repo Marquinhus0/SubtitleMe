@@ -156,7 +156,8 @@ export class OverlayManager {
       }
     }
 
-    this.applyFullscreenHostStyles(isWrapperFullscreen);
+    const useFixedViewportHost = isWrapperFullscreen || this.adapter.id === 'max';
+    this.applyFullscreenHostStyles(useFixedViewportHost);
 
     if (this.lastSnapshot && this.lastRenderOptions) {
       this.renderer.render(this.lastSnapshot, this.lastRenderOptions);
@@ -188,9 +189,16 @@ export class OverlayManager {
   private mountIntoContainer(container: HTMLElement): void {
     this.restoreModifiedPosition();
 
-    // Ensure positioning context so absolute overlay aligns with the player container
+    // Ensure positioning context so absolute overlay aligns with the player container.
+    // Never write inline `position: relative` on `#dv-web-player`, whose `.dv-player-fullscreen`
+    // class applies `position: fixed` dynamically after mount.
     const view = container.ownerDocument.defaultView;
-    if (view && typeof view.getComputedStyle === 'function') {
+    if (
+      container.id !== 'dv-web-player' &&
+      container.id !== 'layer-root-player-screen' &&
+      view &&
+      typeof view.getComputedStyle === 'function'
+    ) {
       const computed = view.getComputedStyle(container);
       if (computed.position === 'static') {
         this.modifiedContainerPosition = {

@@ -29,6 +29,12 @@
     "activeTab",
     "scripting"
   ],
+  "optional_host_permissions": [
+    "*://*.netflix.com/*",
+    "*://*.primevideo.com/*",
+    "*://*.max.com/*",
+    "*://*.hbomax.com/*"
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   }
