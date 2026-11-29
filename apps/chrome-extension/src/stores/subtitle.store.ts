@@ -253,8 +253,38 @@ export const useSubtitleStore = defineStore('subtitle', () => {
     return 'none';
   }
 
+  function extractLocalRecordIdFromRuntimeTrackId(
+    trackId: string | null | undefined,
+  ): string | null {
+    if (!trackId) return null;
+    const marker = ':local:';
+    const idx = trackId.indexOf(marker);
+    if (!trackId.startsWith('runtime:') || idx === -1) return null;
+    const recordId = trackId.slice(idx + marker.length);
+    return recordId.length > 0 ? recordId : null;
+  }
+
+  function hydrateSelectionsFromPlayerStatus(snapshot: PlayerStatusSnapshot | null): void {
+    if (!snapshot) return;
+    const primaryFromTab = extractLocalRecordIdFromRuntimeTrackId(snapshot.selectedPrimaryTrackId);
+    const secondaryFromTab = extractLocalRecordIdFromRuntimeTrackId(
+      snapshot.selectedSecondaryTrackId,
+    );
+    if (primaryFromTab && primaryRecordId.value === null) {
+      if (records.value.length === 0 || records.value.some((r) => r.id === primaryFromTab)) {
+        primaryRecordId.value = primaryFromTab;
+      }
+    }
+    if (secondaryFromTab && secondaryRecordId.value === null) {
+      if (records.value.length === 0 || records.value.some((r) => r.id === secondaryFromTab)) {
+        secondaryRecordId.value = secondaryFromTab;
+      }
+    }
+  }
+
   function setPlayerStatus(snapshot: PlayerStatusSnapshot | null): void {
     playerStatus.value = snapshot;
+    hydrateSelectionsFromPlayerStatus(snapshot);
     connectionState.value = snapshot ? 'ready' : 'idle';
   }
 
@@ -281,6 +311,7 @@ export const useSubtitleStore = defineStore('subtitle', () => {
 
     if (response.ok && 'type' in response && response.type === 'PLAYER_STATUS') {
       playerStatus.value = response.payload;
+      hydrateSelectionsFromPlayerStatus(response.payload);
       connectionState.value = 'ready';
       return;
     }

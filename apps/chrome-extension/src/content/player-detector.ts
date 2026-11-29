@@ -237,6 +237,15 @@ export function scoreVideoCandidate(
     score += 400;
   }
 
+  // Media readiness priority: prefer loaded/playable media over idle placeholder <video> elements
+  const hasLoadedMedia =
+    video.readyState >= 1 || (Number.isFinite(video.duration) && video.duration > 0);
+  if (hasLoadedMedia) {
+    score += 250;
+  } else {
+    score -= 250;
+  }
+
   // Recent user interaction boost (decays over 30 seconds)
   const interactedAt = context.lastInteractionTimestamps.get(video);
   if (interactedAt !== undefined) {
@@ -568,20 +577,22 @@ export class PlayerDetector {
       this.interactionTimestamps.set(video, Date.now());
       this.evaluateRanking();
     };
-    const onPause = (): void => {
+    const onMediaStateChange = (): void => {
       this.evaluateRanking();
     };
 
     video.addEventListener('play', onPlayOrInteract);
     video.addEventListener('pointerdown', onPlayOrInteract);
     video.addEventListener('click', onPlayOrInteract);
-    video.addEventListener('pause', onPause);
+    video.addEventListener('pause', onMediaStateChange);
+    video.addEventListener('loadedmetadata', onMediaStateChange);
 
     this.videoListeners.set(video, () => {
       video.removeEventListener('play', onPlayOrInteract);
       video.removeEventListener('pointerdown', onPlayOrInteract);
       video.removeEventListener('click', onPlayOrInteract);
-      video.removeEventListener('pause', onPause);
+      video.removeEventListener('pause', onMediaStateChange);
+      video.removeEventListener('loadedmetadata', onMediaStateChange);
     });
   }
 
