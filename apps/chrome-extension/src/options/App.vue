@@ -50,6 +50,20 @@ const settingsStore = useSettingsStore();
 const subtitleStore = useSubtitleStore();
 const { t } = useI18n();
 
+const extensionVersion = computed(() => {
+  try {
+    if (typeof chrome !== 'undefined' && typeof chrome.runtime?.getManifest === 'function') {
+      const version = chrome.runtime.getManifest().version;
+      if (typeof version === 'string' && version.trim().length > 0) {
+        return version.trim();
+      }
+    }
+  } catch {
+    // Fallback for test/non-extension environments
+  }
+  return '2.0.0';
+});
+
 const activeSection = ref<SettingsSectionId>('general');
 const confirmReset = ref(false);
 const resetFeedback = ref(false);
@@ -221,7 +235,7 @@ onMounted(async () => {
           </nav>
 
           <div class="hidden border-t pt-3 text-[11px] md:block" style="border-color: var(--sm-border); color: var(--sm-text-muted)">
-            {{ t('app.version', { version: '1.0.0' }) }}
+            {{ t('app.version', { version: extensionVersion }) }}
           </div>
         </div>
       </aside>
