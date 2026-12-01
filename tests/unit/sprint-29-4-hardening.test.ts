@@ -420,6 +420,7 @@ describe('Sprint 29.4 Hardening — AUD-29.3-04 (Shared OTT bridge utils)', () =
     expect(result).toContain('WEBVTT');
     expect(fetchSpy).toHaveBeenCalledWith('https://cdn.example.com/ok.vtt', {
       credentials: 'omit',
+      redirect: 'follow',
     });
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
