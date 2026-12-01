@@ -1021,14 +1021,17 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         await saveSources();
         const grid = document.getElementById('probe-results');
         grid.style.display = 'grid';
-        grid.innerHTML = '<div class="probe-box">Testando...</div>';
+        const loadingBox = document.createElement('div');
+        loadingBox.className = 'probe-box';
+        loadingBox.textContent = 'Testando...';
+        grid.replaceChildren(loadingBox);
         const res = await fetch('/companion/opensubtitles/test', {
           method: 'POST',
           headers: authHeaders(true),
           body: '{}',
         });
         const data = await res.json();
-        grid.innerHTML = '';
+        grid.replaceChildren();
         [
           { title: 'Sync', enabled: data.subtitleSync?.enabled, ok: data.subtitleSync?.ok, detail: 'OK' },
           { title: 'OS v3', enabled: data.v3?.enabled, ok: data.v3?.ok, detail: 'OK' },
@@ -1038,7 +1041,12 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
           d.className = 'probe-box';
           const color = !it.enabled ? 'var(--faint)' : (it.ok ? 'var(--accent-bright)' : 'var(--danger)');
           const msg = !it.enabled ? 'Off' : (it.ok ? '✓ ' + it.detail : '✗ ' + it.detail);
-          d.innerHTML = '<strong>' + it.title + '</strong><div style="color:' + color + ';">' + msg + '</div>';
+          const strong = document.createElement('strong');
+          strong.textContent = it.title;
+          const detailEl = document.createElement('div');
+          detailEl.style.color = color;
+          detailEl.textContent = msg;
+          d.append(strong, detailEl);
           grid.appendChild(d);
         });
       });
