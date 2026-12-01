@@ -56,7 +56,7 @@ describe('Sprint 01 Foundation', () => {
 
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.name).toBe('SubtitleMe');
-    expect(manifest.version).toBe('1.0.0');
+    expect(manifest.version).toBe('2.0.0');
     expect(manifest.action?.default_popup).toBe('popup/index.html');
     expect(manifest.options_page).toBe('options/index.html');
     expect(manifest.background?.service_worker).toBe('background/service-worker.js');
