@@ -1,4 +1,20 @@
 import { createManagedResourceObserver } from './main-observer-lifecycle';
+import {
+  createFetchSubtitleText,
+  isSafeHttpsUrl,
+  type FetchLike,
+} from './ott-bridge-utils';
+
+export const MAX_MPD_BYTES = 2 * 1024 * 1024; // 2 MB safety ceiling for DASH .mpd manifests (SEC-29.7-02)
+
+export async function fetchBoundedMpdText(
+  url: string,
+  fetchImpl?: FetchLike,
+  maxBytes = MAX_MPD_BYTES,
+): Promise<string> {
+  const fetcher = createFetchSubtitleText(maxBytes, fetchImpl);
+  return fetcher(url);
+}
 
 /**
  * Read-only MAIN-world observer for Max / HBO Max native timed-text tracks (ADR-001).
@@ -582,20 +598,19 @@ function bootstrapMaxMainObserver(): void {
   const handleMpdResourceUrl = (url: string): void => {
     checkRouteChange();
     if (!isMaxWatchPage(win)) return;
-    if (!url.startsWith('https://') || !MPD_URL_RE.test(url)) return;
+    if (!isSafeHttpsUrl(url) || !MPD_URL_RE.test(url)) return;
     if (seenMpdUrls.has(url)) return;
     seenMpdUrls.add(url);
 
     const capturedPath = win.location?.pathname ?? '';
-    void fetch(url, { credentials: 'omit' })
-      .then((res) => (res.ok ? res.text() : ''))
+    void fetchBoundedMpdText(url)
       .then((txt) => {
         if (txt && (win.location?.pathname ?? '') === capturedPath) {
           inspectMpd(txt, url);
         }
       })
       .catch(() => {
-        // Fail gracefully
+        // Fail gracefully without blocking playback
       });
   };
 

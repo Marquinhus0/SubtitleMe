@@ -1,10 +1,12 @@
 /**
- * Minimal shared utilities for isolated-world OTT track bridges
- * (Netflix, Prime Video, Max). Contains only provably identical helpers
- * without introducing a generic bridge framework (AUD-29.3-04).
+ * Minimal shared utilities for OTT track bridges & observers
+ * (Netflix, Prime Video, Max). Hardened with bounded caches,
+ * HTTPS redirect validation, and streaming response size caps
+ * (AUD-29.3-04, SEC-29.7-02, ARCH-29.7-01).
  */
 
 export type FetchTextFn = (url: string) => Promise<string>;
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export const MAX_SUBTITLE_URL_LENGTH = 4096;
 
@@ -32,19 +34,105 @@ export function isSafeHttpsUrl(raw: unknown, maxLength = MAX_SUBTITLE_URL_LENGTH
 }
 
 /**
- * Creates a credential-less HTTPS text fetcher enforcing a maximum payload size.
+ * Reads a `Response` body as UTF-8 text while enforcing a strict byte ceiling.
+ * - Fast-fails on `Content-Length > maxBytes` before reading the body.
+ * - When `response.body.getReader()` is available, streams chunks and cancels
+ *   immediately once accumulated bytes exceed `maxBytes` so oversized payloads
+ *   are never fully buffered in memory (SEC-29.7-02).
  */
-export function createFetchSubtitleText(maxBytes: number): FetchTextFn {
+export async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const contentLengthHeader = response.headers?.get('content-length');
+  if (contentLengthHeader) {
+    const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      throw new Error('Subtitle payload exceeds safety size limit');
+    }
+  }
+
+  const body = response.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+    const parts: string[] = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error('Subtitle payload exceeds safety size limit');
+          }
+          parts.push(decoder.decode(value, { stream: true }));
+        }
+      }
+      parts.push(decoder.decode());
+      return parts.join('');
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const text = await response.text();
+  if (text.length > maxBytes) {
+    throw new Error('Subtitle payload exceeds safety size limit');
+  }
+  return text;
+}
+
+export interface FetchSubtitleOptions {
+  /**
+   * Fetch redirect policy:
+   * - `'follow'` (default): preserves compatibility with OTT multi-CDN HTTPS->HTTPS edge redirects;
+   *   `response.url` is validated post-redirect (canceling body if non-HTTPS) and browser Mixed Content
+   *   blocks HTTPS->HTTP downgrades on HTTPS pages. Note: with `'follow'`, the final destination
+   *   receives the credential-less request before `response.url` is inspected.
+   * - `'error'`: prevents following any HTTP redirect at the network layer.
+   */
+  readonly redirect?: 'follow' | 'error';
+}
+
+/**
+ * Creates a credential-less HTTPS text fetcher enforcing:
+ * - strict HTTPS initial URL validation
+ * - explicit redirect policy (`'follow'` by default for OTT CDN compatibility, or `'error'`)
+ * - post-redirect final `response.url` HTTPS validation (cancels & rejects non-HTTPS payload)
+ * - streaming `maxBytes` payload ceiling
+ */
+export function createFetchSubtitleText(
+  maxBytes: number,
+  fetchImpl: FetchLike = (input, init) => fetch(input, init),
+  options: FetchSubtitleOptions = {},
+): FetchTextFn {
+  const redirect: 'follow' | 'error' = options.redirect ?? 'follow';
   return async (url: string): Promise<string> => {
-    const response = await fetch(url, { credentials: 'omit' });
+    if (!isSafeHttpsUrl(url)) {
+      throw new Error('Unsafe subtitle URL rejected');
+    }
+    const response = await fetchImpl(url, { credentials: 'omit', redirect });
     if (!response.ok) {
       throw new Error(`Subtitle fetch failed (${response.status})`);
     }
-    const text = await response.text();
-    if (text.length > maxBytes) {
-      throw new Error('Subtitle payload exceeds safety size limit');
+    if (typeof response.url === 'string' && response.url.length > 0 && !isSafeHttpsUrl(response.url)) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      throw new Error('Unsafe subtitle redirect destination rejected');
     }
-    return text;
+    return readBoundedResponseText(response, maxBytes);
   };
 }
 
