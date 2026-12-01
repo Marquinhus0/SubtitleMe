@@ -1,9 +1,9 @@
-# SubtitleMe — Streaming Platform Compatibility Matrix (Atualizada — Sprint 29.3)
+# SubtitleMe — Streaming Platform Compatibility Matrix (Atualizada — Sprint 29.11 / v2.0.0 Prep)
 
-**Data:** 2026-11-28  
-**Branch de referência:** `sprint-29-2-max-native-dual-subtitles` (base `d3e62f2119472f526222be1e343a29f109b6df1b`)  
-**Estratégia:** `MAXIMUM COMPATIBILITY` — Trilha `STREAMING PLATFORMS` (Opt-in ADR-001)  
-**Regra obrigatória:** Nenhum serviço comercial é declarado compatível antes de validação real controlada. Disney+ e Apple TV+ permanecem **`NOT TESTED` (`NT`)**.
+**Data:** 2026-12-01  
+**Branch de referência:** `sprint-29-7-1-security-hardening`  
+**Estratégia:** `MAXIMUM COMPATIBILITY` — Trilha `STREAMING PLATFORMS` (Opt-in ADR-001 + Hardening 29.4 / 29.7.1 / 29.7.2 + Advanced Appearance 29.6)  
+**Regra obrigatória:** Nenhum serviço comercial é declarado compatível antes de validação real controlada. Compatibilidade universal não é garantida. Disney+ e Apple TV+ permanecem **`NOT TESTED` (`NT`)**.
 
 ---
 

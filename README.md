@@ -7,7 +7,7 @@
 O monorepo reúne dois produtos independentes que compartilham o mesmo motor de parsing e merge:
 
 - **SubtitleMe Stremio Addon (`v1.0.1`)** — Addon + Local Companion (`127.0.0.1`) que combina duas legendas em uma única faixa bilíngue para o **Stremio Desktop** ([Release oficial `v1.0.1`](https://github.com/Marquinhus0/SubtitleMe/releases/tag/v1.0.1)).
-- **SubtitleMe Chrome Extension (`v1.0.0 RC`)** — Extensão Chrome Manifest V3 que renderiza duas legendas simultâneas via Shadow DOM sobre players HTML5 compatíveis.
+- **SubtitleMe Chrome Extension (`v2.0.0` em preparação local; `v1.0.0` publicado para testers)** — Extensão Chrome Manifest V3 que renderiza duas legendas simultâneas via Shadow DOM sobre players HTML5 compatíveis, com importação local `.srt`/`.vtt`, **Editor Avançado de Aparência** (estilos independentes Principal/Secundária, presets e posicionamento global) e integrações opt-in validadas para **Netflix**, **Prime Video** e **Max / HBO Max** (*Disney+ e Apple TV+ seguem `NOT TESTED`*).
 
 ---
 
@@ -112,7 +112,7 @@ Detalhes completos em [docs/PRIVACY_AND_SECURITY.md](docs/PRIVACY_AND_SECURITY.m
 - **Linux** teve a instalação limpa do Companion CLI validada em RCs anteriores (Node.js `v22.23.5`), porém a renderização visual no Stremio Desktop Linux não foi validada; **macOS não foi validado**.
 - **Android, Android TV, Google TV, Smart TVs e iOS não são suportados**, pois o Companion opera exclusivamente em `127.0.0.1`.
 - **Stremio Web (`https://web.stremio.com`)** só funciona no mesmo computador com navegador que suporte Private Network Access (PNA) para `http://127.0.0.1`.
-- **Extensão Chrome (`v1.0.0 RC`) e Stremio Addon (`v1.0.1` GA) são independentes** e não compartilham automaticamente arquivos salvos no IndexedDB do navegador.
+- **Extensão Chrome (`v2.0.0` em preparação / `v1.0.0` testers) e Stremio Addon (`v1.0.1` GA) são independentes** e não compartilham automaticamente arquivos salvos no IndexedDB do navegador.
 
 ---
 
@@ -131,7 +131,7 @@ Veja todas as respostas em [docs/FAQ.md](docs/FAQ.md).
 ```text
 apps/
   stremio-addon/       # Stremio Addon + Local Companion v1.0.1 (Node.js 22+ + Stremio SDK)
-  chrome-extension/    # Chrome Manifest V3 extension v1.0.0 RC (Vue 3 + Pinia + Tailwind + Vite)
+  chrome-extension/    # Chrome Manifest V3 extension v2.0.0 prep (Vue 3 + Pinia + Tailwind + Vite)
   landing-page/        # Landing page estática para GitHub Pages (Vue 3 + TypeScript + Vite)
 assets/
   brand/               # Logotipos oficiais SVG e ícone do aplicativo (Obsidian + Emerald/Mint)
