@@ -1,5 +1,7 @@
 import { createManagedResourceObserver } from './main-observer-lifecycle';
 import {
+  BoundedFifoSet,
+  MAX_BRIDGE_CACHE_ENTRIES,
   createFetchSubtitleText,
   isSafeHttpsUrl,
   type FetchLike,
@@ -575,7 +577,7 @@ function bootstrapMaxMainObserver(): void {
     }
   };
 
-  const seenMpdUrls = new Set<string>();
+  const seenMpdUrls = new BoundedFifoSet<string>(MAX_BRIDGE_CACHE_ENTRIES);
   let lastPath = win.location?.pathname ?? '';
 
   const checkRouteChange = (): void => {

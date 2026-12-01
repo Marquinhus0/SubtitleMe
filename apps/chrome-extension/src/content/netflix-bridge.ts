@@ -6,6 +6,8 @@ import type {
 } from './netflix-main-observer';
 import { NETFLIX_NATIVE_ACTIVE_ATTR } from './adapters/netflix-adapter';
 import {
+  BoundedLruCache,
+  MAX_BRIDGE_CACHE_ENTRIES,
   createFetchSubtitleText,
   isRecord,
   isSafeHttpsUrl,
@@ -67,7 +69,9 @@ export class NetflixTrackBridge {
 
   private readonly trackMetaById = new Map<string, NetflixDiscoveredTrack>();
   private readonly runtimeIdByRawId = new Map<string, string>();
-  private readonly cueCacheByUrl = new Map<string, SubtitleCue[]>();
+  private readonly cueCacheByUrl = new BoundedLruCache<string, SubtitleCue[]>(
+    MAX_BRIDGE_CACHE_ENTRIES,
+  );
   private readonly inflightTrackIds = new Set<string>();
   private readonly requestedRawIds = new Set<string>();
 
@@ -286,6 +290,7 @@ export class NetflixTrackBridge {
     this.video.removeAttribute(NETFLIX_NATIVE_ACTIVE_ATTR);
     this.trackMetaById.clear();
     this.runtimeIdByRawId.clear();
+    this.cueCacheByUrl.clear();
     this.requestedRawIds.clear();
     this.inflightTrackIds.clear();
   }

@@ -6,6 +6,8 @@ import type {
 } from './prime-video-main-observer';
 import { PRIME_NATIVE_ACTIVE_ATTR } from './adapters/prime-video-adapter';
 import {
+  BoundedLruCache,
+  MAX_BRIDGE_CACHE_ENTRIES,
   createFetchSubtitleText,
   isRecord,
   isSafeHttpsUrl,
@@ -65,7 +67,9 @@ export class PrimeVideoTrackBridge {
   private readonly fetchText: FetchTextFn;
 
   private readonly trackMetaById = new Map<string, PrimeDiscoveredTrack>();
-  private readonly cueCacheByUrl = new Map<string, SubtitleCue[]>();
+  private readonly cueCacheByUrl = new BoundedLruCache<string, SubtitleCue[]>(
+    MAX_BRIDGE_CACHE_ENTRIES,
+  );
   private readonly inflightTrackIds = new Set<string>();
 
   private currentTitleId: string | null = null;
@@ -263,6 +267,7 @@ export class PrimeVideoTrackBridge {
     this.applyVisualSuppression();
     this.video.removeAttribute(PRIME_NATIVE_ACTIVE_ATTR);
     this.trackMetaById.clear();
+    this.cueCacheByUrl.clear();
     this.inflightTrackIds.clear();
   }
 }

@@ -3,6 +3,8 @@ import { parseTtml, parseVtt } from '@subtitleme/subtitle-parser';
 import type { MaxDiscoveredTrack, MaxManifestTracksPayload } from './max-main-observer';
 import { MAX_NATIVE_ACTIVE_ATTR } from './adapters/max-adapter';
 import {
+  BoundedLruCache,
+  MAX_BRIDGE_CACHE_ENTRIES,
   createFetchSubtitleText,
   isRecord,
   isSafeHttpsUrl,
@@ -103,7 +105,9 @@ export class MaxTrackBridge {
   private readonly fetchText: FetchTextFn;
 
   private readonly trackMetaById = new Map<string, MaxDiscoveredTrack>();
-  private readonly cueCacheByKey = new Map<string, SubtitleCue[]>();
+  private readonly cueCacheByKey = new BoundedLruCache<string, SubtitleCue[]>(
+    MAX_BRIDGE_CACHE_ENTRIES,
+  );
   private readonly inflightTrackIds = new Set<string>();
 
   private currentContentId: string | null = null;
@@ -334,6 +338,7 @@ export class MaxTrackBridge {
     this.applyVisualSuppression();
     this.video.removeAttribute(MAX_NATIVE_ACTIVE_ATTR);
     this.trackMetaById.clear();
+    this.cueCacheByKey.clear();
     this.inflightTrackIds.clear();
   }
 }

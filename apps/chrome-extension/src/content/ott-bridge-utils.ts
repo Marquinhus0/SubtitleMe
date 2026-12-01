@@ -9,6 +9,7 @@ export type FetchTextFn = (url: string) => Promise<string>;
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export const MAX_SUBTITLE_URL_LENGTH = 4096;
+export const MAX_BRIDGE_CACHE_ENTRIES = 24;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -134,6 +135,92 @@ export function createFetchSubtitleText(
     }
     return readBoundedResponseText(response, maxBytes);
   };
+}
+
+/**
+ * Bounded LRU cache backed by ES `Map` insertion order (O(1) get/set/evict).
+ * Promotes accessed keys so active playback tracks are never prematurely evicted
+ * while capping total memory in long binge sessions (ARCH-29.7-01).
+ */
+export class BoundedLruCache<K, V> {
+  private readonly maxEntries: number;
+  private readonly map = new Map<K, V>();
+
+  public constructor(maxEntries = MAX_BRIDGE_CACHE_ENTRIES) {
+    this.maxEntries = Math.max(1, Math.floor(maxEntries));
+  }
+
+  public get size(): number {
+    return this.map.size;
+  }
+
+  public has(key: K): boolean {
+    return this.map.has(key);
+  }
+
+  public get(key: K): V | undefined {
+    if (!this.map.has(key)) return undefined;
+    const value = this.map.get(key);
+    this.map.delete(key);
+    if (value !== undefined) {
+      this.map.set(key, value);
+    }
+    return value;
+  }
+
+  public set(key: K, value: V): void {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    }
+    this.map.set(key, value);
+    while (this.map.size > this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.map.delete(oldestKey);
+    }
+  }
+
+  public delete(key: K): boolean {
+    return this.map.delete(key);
+  }
+
+  public clear(): void {
+    this.map.clear();
+  }
+}
+
+/**
+ * Bounded FIFO Set for URL deduplication (e.g. `seenMpdUrls`) with O(1) eviction.
+ */
+export class BoundedFifoSet<T> {
+  private readonly maxEntries: number;
+  private readonly set = new Set<T>();
+
+  public constructor(maxEntries = MAX_BRIDGE_CACHE_ENTRIES) {
+    this.maxEntries = Math.max(1, Math.floor(maxEntries));
+  }
+
+  public get size(): number {
+    return this.set.size;
+  }
+
+  public has(value: T): boolean {
+    return this.set.has(value);
+  }
+
+  public add(value: T): void {
+    if (this.set.has(value)) return;
+    this.set.add(value);
+    while (this.set.size > this.maxEntries) {
+      const oldest = this.set.values().next().value;
+      if (oldest === undefined) break;
+      this.set.delete(oldest);
+    }
+  }
+
+  public clear(): void {
+    this.set.clear();
+  }
 }
 
 /**
