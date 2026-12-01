@@ -182,6 +182,8 @@ export class NetflixTrackBridge {
       return;
     }
 
+    if (!isSafeHttpsUrl(meta.url)) return;
+
     if (this.inflightTrackIds.has(trackId)) return;
     this.inflightTrackIds.add(trackId);
 
@@ -246,7 +248,7 @@ export class NetflixTrackBridge {
       if (!isRecord(payload)) return;
       const rawTrackId = payload['trackId'];
       const url = payload['url'];
-      if (typeof rawTrackId !== 'string' || typeof url !== 'string' || !url.startsWith('https://')) {
+      if (typeof rawTrackId !== 'string' || !isSafeHttpsUrl(url)) {
         return;
       }
 
