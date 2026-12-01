@@ -2,11 +2,9 @@
 import { computed, onMounted, ref } from 'vue';
 import {
   SETTINGS_CONSTRAINTS,
-  SUBTITLE_FONT_FAMILIES,
   SUBTITLE_LANGUAGES,
   type InterfaceLanguage,
   type SubtitleOrder,
-  type SubtitlePosition,
   type SyncMode,
 } from '@subtitleme/shared-types';
 import { formatTimestamp } from '@subtitleme/subtitle-parser';
@@ -19,7 +17,7 @@ import BrandLogo from '../components/BrandLogo.vue';
 import ToggleSwitch from '../components/ToggleSwitch.vue';
 import RangeSlider from '../components/RangeSlider.vue';
 import LanguageSelector from '../components/LanguageSelector.vue';
-import SubtitlePreview from '../components/SubtitlePreview.vue';
+import AppearanceEditor from '../components/AppearanceEditor.vue';
 import FileImporter, { type ConfirmedSubtitleImport } from '../components/FileImporter.vue';
 
 type SettingsSectionId =
@@ -118,23 +116,9 @@ function onSubtitleOrderChange(event: Event): void {
   void settingsStore.updateGeneral({ subtitleOrder: value });
 }
 
-function onFontFamilyChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value;
-  void settingsStore.updateAppearance({ fontFamily: value });
-}
-
-function onPositionChange(position: SubtitlePosition): void {
-  void settingsStore.updateAppearance({ position });
-}
-
 function onSyncModeChange(event: Event): void {
   const value = (event.target as HTMLSelectElement).value as SyncMode;
   void settingsStore.updateSync({ syncMode: value });
-}
-
-function onColorInput(field: 'primaryColor' | 'secondaryColor', event: Event): void {
-  const value = (event.target as HTMLInputElement).value;
-  void settingsStore.updateAppearance({ [field]: value });
 }
 
 async function handleLocalImportConfirm(payload: ConfirmedSubtitleImport): Promise<void> {
@@ -406,168 +390,7 @@ onMounted(async () => {
             </p>
           </header>
 
-          <!-- Live Subtitle Preview -->
-          <div class="flex flex-col gap-2">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--sm-text-secondary)">
-                {{ t('preview.title') }}
-              </span>
-              <span class="text-[11px]" style="color: var(--sm-text-muted)">
-                {{ t('preview.subtitle') }}
-              </span>
-            </div>
-            <SubtitlePreview
-              :appearance="settingsStore.settings.appearance"
-              :order="settingsStore.settings.general.subtitleOrder"
-              :primary-visible="settingsStore.settings.general.primaryEnabled"
-              :secondary-visible="settingsStore.settings.general.secondaryEnabled"
-            />
-          </div>
-
-          <!-- Typography & Position -->
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div class="flex flex-col gap-1.5">
-              <label for="font-family-select" class="text-xs font-medium" style="color: var(--sm-text-secondary)">
-                {{ t('settings.appearance.fontFamily') }}
-              </label>
-              <select
-                id="font-family-select"
-                class="sm-select"
-                :value="settingsStore.settings.appearance.fontFamily"
-                @change="onFontFamilyChange"
-              >
-                <option
-                  v-for="font in SUBTITLE_FONT_FAMILIES"
-                  :key="font.id"
-                  :value="font.stack"
-                >
-                  {{ font.label }}
-                </option>
-              </select>
-            </div>
-
-            <div class="flex flex-col gap-1.5">
-              <span id="appearance-position-label" class="text-xs font-medium" style="color: var(--sm-text-secondary)">
-                {{ t('settings.appearance.position') }}
-              </span>
-              <div role="group" aria-labelledby="appearance-position-label" class="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  class="sm-btn"
-                  :class="
-                    settingsStore.settings.appearance.position === 'bottom'
-                      ? 'sm-btn-primary'
-                      : 'sm-btn-secondary'
-                  "
-                  :aria-pressed="settingsStore.settings.appearance.position === 'bottom'"
-                  @click="onPositionChange('bottom')"
-                >
-                  {{ t('preview.positionBottom') }}
-                </button>
-                <button
-                  type="button"
-                  class="sm-btn"
-                  :class="
-                    settingsStore.settings.appearance.position === 'top'
-                      ? 'sm-btn-primary'
-                      : 'sm-btn-secondary'
-                  "
-                  :aria-pressed="settingsStore.settings.appearance.position === 'top'"
-                  @click="onPositionChange('top')"
-                >
-                  {{ t('preview.positionTop') }}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Sliders -->
-          <div class="grid gap-4 sm:grid-cols-3">
-            <RangeSlider
-              :model-value="settingsStore.settings.appearance.fontSize"
-              :label="t('settings.appearance.fontSize')"
-              :min="SETTINGS_CONSTRAINTS.fontSize.min"
-              :max="SETTINGS_CONSTRAINTS.fontSize.max"
-              :step="SETTINGS_CONSTRAINTS.fontSize.step"
-              :display-value="`${settingsStore.settings.appearance.fontSize} px`"
-              @update:model-value="settingsStore.updateAppearance({ fontSize: $event })"
-            />
-
-            <RangeSlider
-              :model-value="settingsStore.settings.appearance.backgroundOpacity"
-              :label="t('settings.appearance.backgroundOpacity')"
-              :min="SETTINGS_CONSTRAINTS.backgroundOpacity.min"
-              :max="SETTINGS_CONSTRAINTS.backgroundOpacity.max"
-              :step="SETTINGS_CONSTRAINTS.backgroundOpacity.step"
-              :display-value="`${Math.round(settingsStore.settings.appearance.backgroundOpacity * 100)}%`"
-              @update:model-value="settingsStore.updateAppearance({ backgroundOpacity: $event })"
-            />
-
-            <RangeSlider
-              :model-value="settingsStore.settings.appearance.lineSpacing"
-              :label="t('settings.appearance.lineSpacing')"
-              :min="SETTINGS_CONSTRAINTS.lineSpacing.min"
-              :max="SETTINGS_CONSTRAINTS.lineSpacing.max"
-              :step="SETTINGS_CONSTRAINTS.lineSpacing.step"
-              :display-value="settingsStore.settings.appearance.lineSpacing.toFixed(2)"
-              @update:model-value="settingsStore.updateAppearance({ lineSpacing: $event })"
-            />
-          </div>
-
-          <!-- Colors -->
-          <div class="grid gap-4 sm:grid-cols-2">
-            <label class="sm-card-elevated flex items-center justify-between gap-3 p-3">
-              <span class="text-xs font-medium" style="color: var(--sm-text-primary)">
-                {{ t('settings.appearance.primaryColor') }}
-              </span>
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-xs" style="color: var(--sm-text-secondary)">
-                  {{ settingsStore.settings.appearance.primaryColor }}
-                </span>
-                <input
-                  type="color"
-                  class="h-7 w-9 cursor-pointer rounded border bg-transparent"
-                  :value="settingsStore.settings.appearance.primaryColor"
-                  :aria-label="t('settings.appearance.primaryColor')"
-                  @input="onColorInput('primaryColor', $event)"
-                >
-              </div>
-            </label>
-
-            <label class="sm-card-elevated flex items-center justify-between gap-3 p-3">
-              <span class="text-xs font-medium" style="color: var(--sm-text-primary)">
-                {{ t('settings.appearance.secondaryColor') }}
-              </span>
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-xs" style="color: var(--sm-text-secondary)">
-                  {{ settingsStore.settings.appearance.secondaryColor }}
-                </span>
-                <input
-                  type="color"
-                  class="h-7 w-9 cursor-pointer rounded border bg-transparent"
-                  :value="settingsStore.settings.appearance.secondaryColor"
-                  :aria-label="t('settings.appearance.secondaryColor')"
-                  @input="onColorInput('secondaryColor', $event)"
-                >
-              </div>
-            </label>
-          </div>
-
-          <!-- Outline & Shadow -->
-          <div class="flex flex-col gap-3 border-t pt-4" style="border-color: var(--sm-border)">
-            <ToggleSwitch
-              :model-value="settingsStore.settings.appearance.textOutline"
-              :label="t('settings.appearance.textOutline')"
-              :description="t('settings.appearance.textOutlineDesc')"
-              @update:model-value="settingsStore.updateAppearance({ textOutline: $event })"
-            />
-            <ToggleSwitch
-              :model-value="settingsStore.settings.appearance.textShadow"
-              :label="t('settings.appearance.textShadow')"
-              :description="t('settings.appearance.textShadowDesc')"
-              @update:model-value="settingsStore.updateAppearance({ textShadow: $event })"
-            />
-          </div>
+          <AppearanceEditor />
         </section>
 
         <!-- 4. SYNCHRONIZATION -->

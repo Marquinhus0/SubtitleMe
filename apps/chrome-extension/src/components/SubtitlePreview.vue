@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { SubtitleAppearanceSettings, SubtitleOrder } from '@subtitleme/shared-types';
+import { computeOverlayStyles } from '@subtitleme/subtitle-renderer';
 import { useI18n } from '../i18n';
 
 const props = withDefaults(
@@ -26,93 +27,98 @@ const { t } = useI18n();
 const resolvedPrimaryText = computed(() => props.primaryText ?? t('preview.samplePrimary'));
 const resolvedSecondaryText = computed(() => props.secondaryText ?? t('preview.sampleSecondary'));
 
+const computedStyles = computed(() =>
+  computeOverlayStyles(props.appearance, props.order, {
+    scaleFactor: 1,
+    isFullscreen: false,
+    compact: props.compact,
+  }),
+);
+
+const stageJustifyClass = computed(() => {
+  const v = computedStyles.value.resolved.positioning.verticalPosition;
+  if (v === 'top') return 'justify-start';
+  if (v === 'center') return 'justify-center';
+  return 'justify-end';
+});
+
+const positionBadgeLabel = computed(() => {
+  const v = computedStyles.value.resolved.positioning.verticalPosition;
+  if (v === 'top') return t('preview.positionTop');
+  if (v === 'center') return t('preview.positionCenter');
+  return t('preview.positionBottom');
+});
+
 const lines = computed(() => {
   const primaryLine = {
-    id: 'primary',
+    id: 'primary' as const,
     visible: props.primaryVisible,
     text: resolvedPrimaryText.value,
-    color: props.appearance.primaryColor,
-    scale: 1,
+    style: computedStyles.value.primary,
   };
   const secondaryLine = {
-    id: 'secondary',
+    id: 'secondary' as const,
     visible: props.secondaryVisible,
     text: resolvedSecondaryText.value,
-    color: props.appearance.secondaryColor,
-    scale: 0.9,
+    style: computedStyles.value.secondary,
   };
 
   const ordered =
     props.order === 'secondary-top' ? [secondaryLine, primaryLine] : [primaryLine, secondaryLine];
   return ordered.filter((line) => line.visible);
 });
-
-const textShadowValue = computed(() => {
-  const layers: string[] = [];
-  if (props.appearance.textOutline) {
-    layers.push(
-      '-1px -1px 0 rgba(0, 0, 0, 0.92)',
-      '1px -1px 0 rgba(0, 0, 0, 0.92)',
-      '-1px 1px 0 rgba(0, 0, 0, 0.92)',
-      '1px 1px 0 rgba(0, 0, 0, 0.92)',
-    );
-  }
-  if (props.appearance.textShadow) {
-    layers.push('0 2px 8px rgba(0, 0, 0, 0.85)');
-  }
-  return layers.length > 0 ? layers.join(', ') : 'none';
-});
-
-const containerStyle = computed(() => ({
-  backgroundColor: `rgba(11, 13, 18, ${props.appearance.backgroundOpacity})`,
-  fontFamily: props.appearance.fontFamily,
-  lineHeight: String(props.appearance.lineSpacing),
-}));
-
-const scaledFontSize = (scale: number): string => {
-  const maxPx = props.compact ? 22 : 48;
-  const computedPx = Math.round(props.appearance.fontSize * scale);
-  return `${Math.min(computedPx, maxPx)}px`;
-};
 </script>
 
 <template>
   <div
     data-testid="subtitle-preview-stage"
     class="relative flex w-full flex-col overflow-hidden rounded-lg border"
-    :class="[
-      compact ? 'min-h-[124px] px-3 py-3' : 'min-h-[210px] px-6 py-5',
-      appearance.position === 'top' ? 'justify-start' : 'justify-end',
-    ]"
-    style="
-      background: radial-gradient(circle at 50% 30%, #1c2230 0%, #0e1118 65%, #080a0e 100%);
-      border-color: var(--sm-border);
-    "
+    :class="[compact ? 'min-h-[124px]' : 'min-h-[220px]', stageJustifyClass]"
+    :style="{
+      background: 'radial-gradient(circle at 50% 30%, #1c2230 0%, #0e1118 65%, #080a0e 100%)',
+      borderColor: 'var(--sm-border)',
+      justifyContent: computedStyles.stage.justifyContent,
+      alignItems: computedStyles.stage.alignItems,
+      padding: computedStyles.stage.padding,
+    }"
   >
     <div
       class="pointer-events-none absolute top-2.5 right-3 flex items-center gap-1.5 text-[10px] font-medium tracking-wider uppercase"
       style="color: var(--sm-text-muted)"
     >
-      <span>{{ appearance.position === 'top' ? t('preview.positionTop') : t('preview.positionBottom') }}</span>
+      <span>{{ positionBadgeLabel }}</span>
       <span>•</span>
-      <span>{{ appearance.fontSize }}px</span>
+      <span>{{ computedStyles.resolved.primary.fontSize }}px / {{ computedStyles.resolved.secondary.fontSize }}px</span>
     </div>
 
     <div
       v-if="lines.length > 0"
       data-testid="subtitle-preview-box"
-      class="mx-auto max-w-[92%] rounded-md px-3.5 py-2 text-center transition-all"
-      :style="containerStyle"
+      class="flex flex-col transition-all"
+      :style="{
+        alignItems: computedStyles.box.alignItems,
+        gap: computedStyles.box.gap,
+        maxWidth: computedStyles.box.maxWidth,
+        transform: computedStyles.box.transform,
+      }"
     >
       <p
         v-for="line in lines"
         :key="line.id"
         :data-testid="`subtitle-preview-${line.id}`"
-        class="m-0 font-medium break-words"
+        class="m-0 max-w-full break-words whitespace-pre-line"
         :style="{
-          color: line.color,
-          fontSize: scaledFontSize(line.scale),
-          textShadow: textShadowValue,
+          fontFamily: line.style.fontFamily,
+          fontSize: line.style.fontSize,
+          fontWeight: line.style.fontWeight,
+          fontStyle: line.style.fontStyle,
+          textAlign: line.style.textAlign,
+          lineHeight: line.style.lineHeight,
+          color: line.style.color,
+          backgroundColor: line.style.backgroundColor,
+          padding: line.style.padding,
+          borderRadius: line.style.borderRadius,
+          textShadow: line.style.textShadow,
         }"
       >
         {{ line.text }}

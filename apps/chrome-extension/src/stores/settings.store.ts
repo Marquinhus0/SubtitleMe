@@ -2,13 +2,18 @@ import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
 import {
   cloneDefaultSettings,
+  createAppearanceFromPreset,
+  fontFamilySupportsExtraBold,
   validateSettings,
+  type AppearancePresetId,
   type GeneralSettings,
   type InterfaceLanguage,
   type SubtitleAppearanceSettings,
   type SubtitleMeSettings,
+  type SubtitlePositioningSettings,
   type SubtitleSlot,
   type SubtitleSyncSettings,
+  type SubtitleTrackStyle,
 } from '@subtitleme/shared-types';
 import type { SettingsRepository } from '@subtitleme/subtitle-storage';
 import {
@@ -105,12 +110,106 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   async function updateAppearance(patch: Partial<SubtitleAppearanceSettings>): Promise<void> {
+    const current = settings.value.appearance;
+    const nextPrimary: SubtitleTrackStyle = patch.primary
+      ? { ...current.primary, ...patch.primary }
+      : {
+          ...current.primary,
+          ...(patch.fontFamily !== undefined ? { fontFamily: patch.fontFamily } : {}),
+          ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+          ...(patch.primaryColor !== undefined ? { textColor: patch.primaryColor } : {}),
+          ...(patch.backgroundOpacity !== undefined
+            ? {
+                backgroundOpacity: patch.backgroundOpacity,
+                backgroundEnabled: patch.backgroundOpacity > 0,
+              }
+            : {}),
+          ...(patch.textOutline !== undefined ? { outlineEnabled: patch.textOutline } : {}),
+          ...(patch.textShadow !== undefined ? { shadowEnabled: patch.textShadow } : {}),
+        };
+    const nextSecondary: SubtitleTrackStyle = patch.secondary
+      ? { ...current.secondary, ...patch.secondary }
+      : {
+          ...current.secondary,
+          ...(patch.secondaryColor !== undefined ? { textColor: patch.secondaryColor } : {}),
+        };
+    const nextPositioning: SubtitlePositioningSettings = patch.positioning
+      ? { ...current.positioning, ...patch.positioning }
+      : {
+          ...current.positioning,
+          ...(patch.position !== undefined ? { verticalPosition: patch.position } : {}),
+          ...(patch.lineSpacing !== undefined ? { lineSpacing: patch.lineSpacing } : {}),
+        };
+
     settings.value = {
       ...settings.value,
       appearance: {
-        ...settings.value.appearance,
+        ...current,
+        ...patch,
+        fontFamily: nextPrimary.fontFamily,
+        fontSize: nextPrimary.fontSize,
+        primaryColor: nextPrimary.textColor,
+        secondaryColor: nextSecondary.textColor,
+        backgroundOpacity: nextPrimary.backgroundEnabled ? nextPrimary.backgroundOpacity : 0,
+        textOutline: nextPrimary.outlineEnabled,
+        textShadow: nextPrimary.shadowEnabled,
+        position: nextPositioning.verticalPosition === 'top' ? 'top' : 'bottom',
+        lineSpacing: nextPositioning.lineSpacing,
+        preset: patch.preset ?? 'custom',
+        primary: nextPrimary,
+        secondary: nextSecondary,
+        positioning: nextPositioning,
+      },
+    };
+    await persistCurrent();
+  }
+
+  async function updateTrackStyle(
+    slot: SubtitleSlot,
+    patch: Partial<SubtitleTrackStyle>,
+  ): Promise<void> {
+    const currentTrack = settings.value.appearance[slot];
+    const merged: SubtitleTrackStyle = {
+      ...currentTrack,
+      ...patch,
+    };
+    if (merged.fontWeight === 800 && !fontFamilySupportsExtraBold(merged.fontFamily)) {
+      merged.fontWeight = 700;
+    }
+    await updateAppearance({
+      [slot]: merged,
+      preset: 'custom',
+    });
+  }
+
+  async function updatePositioning(patch: Partial<SubtitlePositioningSettings>): Promise<void> {
+    await updateAppearance({
+      positioning: {
+        ...settings.value.appearance.positioning,
         ...patch,
       },
+      preset: 'custom',
+    });
+  }
+
+  async function applyAppearancePreset(presetId: AppearancePresetId): Promise<void> {
+    if (presetId === 'custom') {
+      await updateAppearance({ preset: 'custom' });
+      return;
+    }
+    const presetAppearance = createAppearanceFromPreset(presetId);
+    settings.value = {
+      ...settings.value,
+      appearance: presetAppearance,
+    };
+    await persistCurrent();
+  }
+
+  async function resetAppearanceToDefaults(): Promise<void> {
+    const defaults = cloneDefaultSettings();
+    settings.value = {
+      ...settings.value,
+      appearance: defaults.appearance,
     };
     await persistCurrent();
   }
@@ -209,6 +308,10 @@ export const useSettingsStore = defineStore('settings', () => {
     applySettings,
     updateGeneral,
     updateAppearance,
+    updateTrackStyle,
+    updatePositioning,
+    applyAppearancePreset,
+    resetAppearanceToDefaults,
     updateSync,
     setEnabled,
     setUiLanguage,

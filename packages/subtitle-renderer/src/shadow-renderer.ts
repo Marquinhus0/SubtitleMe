@@ -3,6 +3,7 @@ import type {
   SubtitleAppearanceSettings,
   SubtitleOrder,
 } from '@subtitleme/shared-types';
+import { computeOverlayStyles, type ComputedTrackCss } from './style-engine';
 
 export interface RenderOptions {
   appearance: SubtitleAppearanceSettings;
@@ -46,38 +47,27 @@ const OVERLAY_BASE_CSS = `
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  padding: 5% 6%;
+  padding: 5% 5%;
   box-sizing: border-box;
   pointer-events: none;
-}
-
-.sm-stage[data-position="top"] {
-  justify-content: flex-start;
 }
 
 .sm-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.25em;
-  max-width: min(92%, 960px);
-  padding: 0.35em 0.7em;
-  border-radius: 6px;
-  text-align: center;
+  gap: 6px;
+  max-width: 90%;
   pointer-events: none;
   box-sizing: border-box;
 }
 
-.sm-box[data-order="secondary-top"] {
-  flex-direction: column-reverse;
-}
-
 .sm-line {
   margin: 0;
-  padding: 0;
   white-space: pre-line;
   word-break: break-word;
-  font-weight: 500;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .sm-hidden {
@@ -85,44 +75,40 @@ const OVERLAY_BASE_CSS = `
 }
 `;
 
-function computeTextShadow(appearance: SubtitleAppearanceSettings): string {
-  const layers: string[] = [];
-  if (appearance.textOutline) {
-    layers.push(
-      '-1px -1px 0 rgba(0, 0, 0, 0.94)',
-      '1px -1px 0 rgba(0, 0, 0, 0.94)',
-      '-1px 1px 0 rgba(0, 0, 0, 0.94)',
-      '1px 1px 0 rgba(0, 0, 0, 0.94)',
-    );
-  }
-  if (appearance.textShadow) {
-    layers.push('0 2px 8px rgba(0, 0, 0, 0.85)');
-  }
-  return layers.length > 0 ? layers.join(', ') : 'none';
+function applyTrackStyles(el: HTMLParagraphElement, css: ComputedTrackCss): void {
+  el.style.fontFamily = css.fontFamily;
+  el.style.fontSize = css.fontSize;
+  el.style.fontWeight = css.fontWeight;
+  el.style.fontStyle = css.fontStyle;
+  el.style.textAlign = css.textAlign;
+  el.style.lineHeight = css.lineHeight;
+  el.style.color = css.color;
+  el.style.backgroundColor = css.backgroundColor;
+  el.style.padding = css.padding;
+  el.style.borderRadius = css.borderRadius;
+  el.style.textShadow = css.textShadow;
 }
 
-function buildStyleSignature(options: RenderOptions): string {
-  const a = options.appearance;
-  return [
+function buildStyleSignature(
+  options: RenderOptions,
+  scaleFactor: number,
+  isFullscreen: boolean,
+): string {
+  return JSON.stringify([
     options.visible,
     options.primaryVisible ?? true,
     options.secondaryVisible ?? true,
     options.order,
-    a.fontFamily,
-    a.fontSize,
-    a.primaryColor,
-    a.secondaryColor,
-    a.backgroundOpacity,
-    a.textOutline,
-    a.textShadow,
-    a.position,
-    a.lineSpacing,
-  ].join('|');
+    options.appearance,
+    scaleFactor.toFixed(2),
+    isFullscreen,
+  ]);
 }
 
 /**
  * Shadow DOM dual-subtitle overlay renderer.
  * - Isolates extension styling from host page CSS via Shadow DOM.
+ * - Uses the shared `computeOverlayStyles` engine so live preview and real rendering match.
  * - Renders strictly via `textContent` (never `innerHTML`) for XSS safety.
  * - Reuses DOM nodes and caches text/style signatures to avoid unnecessary updates.
  */
@@ -145,24 +131,20 @@ export function createShadowSubtitleRenderer(
   let lastStyleSignature = '';
   let lastBoxHidden = true;
   let scaleFactor = 1;
+  let isFullscreen = false;
 
   const updateContainerMetrics = (): void => {
     if (!containerEl || !stageEl) return;
     const width = containerEl.clientWidth;
-    const isFullscreen = Boolean(containerEl.ownerDocument?.fullscreenElement);
+    isFullscreen = Boolean(containerEl.ownerDocument?.fullscreenElement);
     if (width > 0) {
-      // Gently adapt scale for very compact embedded players while keeping 1.0x on standard viewports
       scaleFactor = width < 480 ? Math.max(0.7, width / 480) : 1;
-      if (isFullscreen) {
-        stageEl.style.padding = '5% 6% max(8%, 72px) 6%';
-      } else {
-        stageEl.style.padding = width < 480 ? '4% 4%' : '5% 6%';
-      }
     }
   };
 
   const onFullscreenChange = (): void => {
     updateContainerMetrics();
+    lastStyleSignature = '';
   };
 
   function cleanupObservers(): void {
@@ -177,12 +159,10 @@ export function createShadowSubtitleRenderer(
 
   return {
     mount(container: HTMLElement): void {
-      // Prevent duplicate mount onto the same container
       if (hostEl && containerEl === container && hostEl.parentElement === container) {
         return;
       }
 
-      // Clean up any previous mount cleanly
       if (hostEl) {
         this.unmount();
       }
@@ -237,6 +217,7 @@ export function createShadowSubtitleRenderer(
       if (typeof ResizeObserver !== 'undefined') {
         resizeObserver = new ResizeObserver(() => {
           updateContainerMetrics();
+          lastStyleSignature = '';
         });
         resizeObserver.observe(container);
       }
@@ -258,27 +239,32 @@ export function createShadowSubtitleRenderer(
       const nextSecondaryText =
         secondaryVisible && snapshot.secondary ? snapshot.secondary.text : '';
 
-      const styleSignature = `${buildStyleSignature(options)}|${scaleFactor.toFixed(2)}`;
+      const styleSignature = buildStyleSignature(options, scaleFactor, isFullscreen);
       if (styleSignature !== lastStyleSignature) {
         lastStyleSignature = styleSignature;
-        const { appearance } = options;
-        const textShadow = computeTextShadow(appearance);
-        const primarySizePx = Math.round(appearance.fontSize * scaleFactor);
-        const secondarySizePx = Math.round(appearance.fontSize * 0.9 * scaleFactor);
+        const computed = computeOverlayStyles(options.appearance, options.order, {
+          scaleFactor,
+          isFullscreen,
+        });
 
-        stageEl.setAttribute('data-position', appearance.position);
+        stageEl.setAttribute('data-position', computed.resolved.positioning.verticalPosition);
+        stageEl.setAttribute(
+          'data-horizontal-position',
+          computed.resolved.positioning.horizontalPosition,
+        );
+        stageEl.style.justifyContent = computed.stage.justifyContent;
+        stageEl.style.alignItems = computed.stage.alignItems;
+        stageEl.style.padding = computed.stage.padding;
+
         boxEl.setAttribute('data-order', options.order);
-        boxEl.style.backgroundColor = `rgba(11, 13, 18, ${appearance.backgroundOpacity})`;
-        boxEl.style.fontFamily = appearance.fontFamily;
-        boxEl.style.lineHeight = String(appearance.lineSpacing);
+        boxEl.style.flexDirection = computed.box.flexDirection;
+        boxEl.style.alignItems = computed.box.alignItems;
+        boxEl.style.gap = computed.box.gap;
+        boxEl.style.maxWidth = computed.box.maxWidth;
+        boxEl.style.transform = computed.box.transform;
 
-        primaryEl.style.color = appearance.primaryColor;
-        primaryEl.style.fontSize = `${primarySizePx}px`;
-        primaryEl.style.textShadow = textShadow;
-
-        secondaryEl.style.color = appearance.secondaryColor;
-        secondaryEl.style.fontSize = `${secondarySizePx}px`;
-        secondaryEl.style.textShadow = textShadow;
+        applyTrackStyles(primaryEl, computed.primary);
+        applyTrackStyles(secondaryEl, computed.secondary);
       }
 
       if (nextPrimaryText !== lastPrimaryText) {
