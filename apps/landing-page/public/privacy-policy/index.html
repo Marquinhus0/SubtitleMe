@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SubtitleMe Privacy Policy</title>
+    <title>SubtitleMe Privacy Policy (v2.0.0)</title>
     <meta
       name="description"
-      content="Official Privacy Policy for the SubtitleMe Chrome Extension (Manifest V3). 100% local processing, zero telemetry, zero external uploads."
+      content="Official Privacy Policy for the SubtitleMe Chrome Extension v2.0.0 (Manifest V3). 100% local processing, zero developer servers, zero telemetry, optional opt-in streaming integrations."
     />
     <link rel="icon" type="image/png" href="../favicon-32.png" />
     <style>
@@ -247,35 +247,73 @@
         <div class="hero-card">
           <h1>SubtitleMe Privacy Policy</h1>
           <p class="meta">
-            <strong>Last Updated:</strong> 2026-11-27 &nbsp;•&nbsp;
-            <strong>Applies to:</strong> SubtitleMe Chrome Extension (Manifest V3)
+            <strong>Last Updated:</strong> 2026-12-01 &nbsp;•&nbsp;
+            <strong>Applies to:</strong> SubtitleMe Chrome Extension <code>v2.0.0</code> (Manifest V3)
           </p>
         </div>
 
         <section id="en" lang="en" class="policy-section" aria-labelledby="heading-en">
           <h2 id="heading-en">English (en)</h2>
 
-          <h3>1. Data Collection &amp; Transmission</h3>
-          <p>SubtitleMe is designed to operate <strong>100% locally inside your browser</strong>.</p>
+          <h3>1. Zero Telemetry &amp; Zero Developer Servers</h3>
+          <p>SubtitleMe is designed to operate <strong>100% locally inside your browser</strong>:</p>
           <ul>
             <li>
-              We do <strong>not</strong> collect, transmit, store remotely, sell, or share any
-              personal data, browsing history, viewing history, or subtitle files.
+              SubtitleMe has <strong>no developer backend, no cloud accounts, no analytics, no
+              telemetry, and no advertising SDKs</strong>.
             </li>
             <li>
-              SubtitleMe makes <strong>zero</strong> external network requests (<code>fetch</code>,
-              <code>XMLHttpRequest</code>, <code>WebSocket</code>, <code>sendBeacon</code>),
-              contains <strong>no</strong> analytics, <strong>no</strong> telemetry, and
-              <strong>no</strong> advertising SDKs.
+              We do <strong>not</strong> collect, transmit to our own or third-party servers, store
+              remotely, sell, or share any personal data, browsing history, viewing history, or
+              subtitle files.
             </li>
           </ul>
 
-          <h3>2. Local Storage</h3>
-          <p>All user data stays strictly on your device:</p>
+          <h3>2. Optional Streaming Integrations &amp; Direct Platform CDN Requests</h3>
+          <p>
+            By default, SubtitleMe operates exclusively on standard HTML5 <code>&lt;video&gt;</code>
+            players (<code>TextTrack</code>) and locally imported <code>.srt</code>/<code>.vtt</code>
+            files without making network requests.
+          </p>
+          <p>
+            Only if you <strong>explicitly opt in</strong> by granting optional host permissions for
+            a supported streaming platform (<code>*://*.netflix.com/*</code>,
+            <code>*://*.primevideo.com/*</code>, <code>*://*.max.com/*</code>, or
+            <code>*://*.hbomax.com/*</code>):
+          </p>
+          <ul>
+            <li>
+              Chrome dynamically registers read-only platform scripts in the page's
+              <code>MAIN</code> execution world and the extension's <code>ISOLATED</code> world
+              solely on the domain(s) you authorized.
+            </li>
+            <li>
+              When you select two native subtitle languages during playback, the extension performs
+              <strong>credential-less HTTPS <code>fetch</code> requests
+              (<code>credentials: 'omit'</code>) directly to the streaming platform's own CDN</strong>
+              to retrieve only the selected subtitle files (<code>.vtt</code> / <code>.ttml</code>)
+              and, on Max, the active DASH <code>.mpd</code> manifest.
+            </li>
+            <li>
+              These requests are <strong>not</strong> sent to SubtitleMe or any third-party server,
+              never include cookies or authentication headers, enforce strict HTTPS validation
+              (including post-redirect checks), and enforce strict streaming size limits
+              (<strong>2 MB</strong> for DASH manifests, <strong>4 MB</strong> for subtitle tracks).
+            </li>
+            <li>
+              Captured streaming subtitles are processed and cached <strong>strictly in volatile
+              RAM</strong> (bounded LRU cache of up to 24 entries) and are discarded when you close
+              the player or tab. They are never saved to disk or transmitted externally.
+            </li>
+          </ul>
+
+          <h3>3. Local Storage on Your Device</h3>
+          <p>All persistent user data stays strictly on your device:</p>
           <ul>
             <li>
               <strong>Preferences (<code>chrome.storage.local</code>):</strong> interface language,
-              preferred subtitle languages, visual appearance settings, and timing offsets.
+              preferred subtitle languages, visual appearance settings (including independent
+              Primary/Secondary styles, presets, and positioning), and timing offsets.
             </li>
             <li>
               <strong>Imported Subtitles (<code>IndexedDB</code>):</strong> <code>.srt</code> and
@@ -289,7 +327,7 @@
             </li>
           </ul>
 
-          <h3>3. Permissions &amp; Page Access</h3>
+          <h3>4. Permissions &amp; Revocation</h3>
           <p>SubtitleMe uses least-privilege Manifest V3 permissions:</p>
           <ul>
             <li>
@@ -297,21 +335,27 @@
               <code>chrome.storage.local</code>.
             </li>
             <li>
-              <code>activeTab</code> and <code>scripting</code>: inject the content script
-              <strong>only on demand</strong> in the currently active tab when you interact with the
-              extension, exclusively to detect compatible HTML5 <code>&lt;video&gt;</code> elements,
-              read accessible <code>TextTrack</code> cues, and render the dual-subtitle Shadow DOM
-              overlay.
+              <code>activeTab</code> and <code>scripting</code>: inject the content script on demand
+              in the active tab to detect compatible HTML5 <code>&lt;video&gt;</code> players, read
+              accessible tracks, render the dual-subtitle Shadow DOM overlay, and
+              register/unregister optional streaming scripts when you opt in or revoke access.
             </li>
             <li>
-              While active on a tab, SubtitleMe transiently reads the active video's
-              playback/interaction events and page hostname in memory solely to detect the active
-              player, synchronize subtitles, and display player status. None of this information is
-              stored or transmitted.
+              <code>optional_host_permissions</code> (<code>*://*.netflix.com/*</code>,
+              <code>*://*.primevideo.com/*</code>, <code>*://*.max.com/*</code>,
+              <code>*://*.hbomax.com/*</code>): requested <strong>only</strong> when you click
+              <strong>Enable</strong> for a specific platform in the popup.
             </li>
             <li>
-              Content scripts do not read cookies, passwords, form inputs, or unrelated page
-              content.
+              <strong>How to revoke access:</strong> Click <strong>Disable</strong> in the SubtitleMe
+              popup while on the platform, or remove site access anytime in Chrome at
+              <code>chrome://extensions</code> → <strong>SubtitleMe</strong> →
+              <strong>Site access</strong>. Revoking permission immediately unregisters the
+              platform's scripts.
+            </li>
+            <li>
+              SubtitleMe never reads cookies, passwords, payment details, form inputs, or unrelated
+              browsing data, and never bypasses DRM.
             </li>
           </ul>
         </section>
@@ -319,29 +363,69 @@
         <section id="pt-br" lang="pt-BR" class="policy-section" aria-labelledby="heading-pt-br">
           <h2 id="heading-pt-br">Português (Brasil) (pt-BR)</h2>
 
-          <h3>1. Coleta e Transmissão de Dados</h3>
+          <h3>1. Zero Telemetria e Sem Servidores Próprios</h3>
           <p>
             O SubtitleMe foi projetado para funcionar
-            <strong>100% localmente no seu navegador</strong>.
+            <strong>100% localmente no seu navegador</strong>:
           </p>
           <ul>
             <li>
-              Não coletamos, transmitimos, armazenamos externamente, vendemos nem compartilhamos
-              dados pessoais, histórico de navegação, histórico de vídeos ou arquivos de legenda.
+              O SubtitleMe <strong>não possui backend próprio, contas na nuvem, analytics,
+              telemetria ou SDKs de anúncios</strong>.
             </li>
             <li>
-              O SubtitleMe realiza <strong>zero</strong> requisições de rede externas
-              (<code>fetch</code>, <code>XMLHttpRequest</code>, <code>WebSocket</code>,
-              <code>sendBeacon</code>) e não contém telemetria, analytics ou anúncios.
+              Não coletamos, não enviamos para servidores próprios ou de terceiros, não armazenamos
+              remotamente, não vendemos e não compartilhamos dados pessoais, histórico de navegação,
+              histórico de vídeos ou arquivos de legenda.
             </li>
           </ul>
 
-          <h3>2. Armazenamento Local</h3>
-          <p>Todos os dados permanecem exclusivamente no seu dispositivo:</p>
+          <h3>2. Integrações Opcionais de Streaming e Requisições Diretas às CDNs</h3>
+          <p>
+            Por padrão, o SubtitleMe opera apenas em players HTML5 padrão
+            (<code>TextTrack</code>) e arquivos <code>.srt</code>/<code>.vtt</code> importados
+            localmente, sem realizar requisições de rede.
+          </p>
+          <p>
+            Somente se você <strong>ativar explicitamente (opt-in)</strong> concedendo permissões
+            opcionais para um domínio de streaming suportado (<code>*://*.netflix.com/*</code>,
+            <code>*://*.primevideo.com/*</code>, <code>*://*.max.com/*</code> ou
+            <code>*://*.hbomax.com/*</code>):
+          </p>
+          <ul>
+            <li>
+              O Chrome registra dinamicamente scripts da plataforma no contexto <code>MAIN</code> e
+              no contexto <code>ISOLATED</code> apenas nos domínios autorizados por você.
+            </li>
+            <li>
+              Quando você escolhe dois idiomas nativos durante a reprodução, a extensão realiza
+              <strong>requisições HTTPS sem credenciais (<code>credentials: 'omit'</code>)
+              diretamente para a CDN da própria plataforma de streaming</strong> para baixar
+              exclusivamente as faixas de legenda selecionadas (<code>.vtt</code> /
+              <code>.ttml</code>) e, na Max, o manifesto DASH <code>.mpd</code> ativo.
+            </li>
+            <li>
+              Essas requisições <strong>não</strong> são enviadas para servidores do SubtitleMe nem
+              de terceiros, nunca enviam cookies ou credenciais, validam HTTPS estrito (inclusive
+              pós-redirecionamento) e impõem limites de tamanho em streaming
+              (<strong>2 MB</strong> para manifestos <code>.mpd</code> e <strong>4 MB</strong> para
+              faixas de legenda).
+            </li>
+            <li>
+              As legendas capturadas de plataformas OTT são processadas e mantidas
+              <strong>exclusivamente em memória volátil (RAM)</strong> (cache LRU limitado a 24
+              entradas) e descartadas ao fechar o player ou a aba — nunca são salvas em disco nem
+              enviadas externamente.
+            </li>
+          </ul>
+
+          <h3>3. Armazenamento Local no Seu Dispositivo</h3>
+          <p>Todos os dados persistentes permanecem exclusivamente no seu dispositivo:</p>
           <ul>
             <li>
               <strong>Preferências (<code>chrome.storage.local</code>):</strong> idioma da
-              interface, idiomas padrão, personalização visual e deslocamentos de sincronização.
+              interface, idiomas padrão, personalização visual avançada (estilos independentes
+              Principal/Secundária, presets e posicionamento) e deslocamentos de sincronização.
             </li>
             <li>
               <strong>Legendas Importadas (<code>IndexedDB</code>):</strong> arquivos
@@ -355,34 +439,42 @@
             </li>
           </ul>
 
-          <h3>3. Permissões e Acesso às Páginas</h3>
+          <h3>4. Permissões e Revogação</h3>
+          <p>O SubtitleMe utiliza permissões de privilégio mínimo do Manifest V3:</p>
           <ul>
             <li>
               <code>storage</code>: salva suas preferências locais em
               <code>chrome.storage.local</code>.
             </li>
             <li>
-              <code>activeTab</code> e <code>scripting</code>: injetam o content script
-              <strong>apenas sob demanda</strong> na aba ativa quando você aciona a extensão,
-              exclusivamente para detectar vídeos HTML5 compatíveis, ler faixas
-              <code>TextTrack</code> acessíveis e exibir o overlay de legendas duplas em Shadow DOM.
+              <code>activeTab</code> e <code>scripting</code>: injetam o content script sob demanda
+              na aba ativa para detectar vídeos HTML5 compatíveis, ler faixas acessíveis, renderizar
+              o overlay em Shadow DOM e registrar/remover os scripts opcionais de streaming conforme
+              seu consentimento.
             </li>
             <li>
-              Enquanto ativo em uma aba, o SubtitleMe lê apenas em memória eventos de
-              reprodução/interação do vídeo e o domínio (hostname) da página exclusivamente para
-              detectar o player ativo, sincronizar legendas e exibir o status. Nenhuma dessas
-              informações é armazenada ou transmitida.
+              <code>optional_host_permissions</code> (<code>*://*.netflix.com/*</code>,
+              <code>*://*.primevideo.com/*</code>, <code>*://*.max.com/*</code>,
+              <code>*://*.hbomax.com/*</code>): solicitadas <strong>somente</strong> quando você
+              clica em <strong>Ativar</strong> no popup para aquela plataforma.
             </li>
             <li>
-              Os content scripts não leem cookies, senhas, formulários ou dados fora do player de
-              vídeo.
+              <strong>Como revogar o acesso:</strong> Clique em <strong>Desativar</strong> no popup
+              do SubtitleMe na aba da plataforma ou remova o acesso em
+              <code>chrome://extensions</code> → <strong>SubtitleMe</strong> →
+              <strong>Acesso ao site</strong>. A revogação desregistra imediatamente os scripts
+              daquela plataforma.
+            </li>
+            <li>
+              O SubtitleMe não lê cookies, senhas, dados de pagamento, formulários ou navegação não
+              relacionada, e nunca contorna DRM.
             </li>
           </ul>
         </section>
       </main>
 
       <footer>
-        <span>SubtitleMe Chrome Extension — Privacy Policy</span>
+        <span>SubtitleMe Chrome Extension v2.0.0 — Privacy Policy</span>
         <span>
           <a href="../">Landing Page</a> &nbsp;•&nbsp;
           <a href="https://github.com/Marquinhus0/SubtitleMe" rel="noopener noreferrer">
