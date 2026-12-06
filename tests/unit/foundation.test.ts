@@ -46,8 +46,8 @@ describe('Sprint 01 Foundation', () => {
     expect(DEFAULT_SETTINGS.sync.syncMode).toBe('raf');
   });
 
-  it('declares SRT and WebVTT as v1.0 supported subtitle formats', () => {
-    expect(SUPPORTED_SUBTITLE_FORMATS).toEqual(['srt', 'vtt']);
+  it('declares SRT, WebVTT, ASS, and SSA as supported subtitle formats', () => {
+    expect(SUPPORTED_SUBTITLE_FORMATS).toEqual(['srt', 'vtt', 'ass', 'ssa']);
   });
 
   it('has a valid least-privilege Manifest V3 configuration', () => {

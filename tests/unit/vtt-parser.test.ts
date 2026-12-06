@@ -103,7 +103,7 @@ describe('WebVTT parser, format detection, and performance', () => {
 
   it('auto-detects SRT and VTT formats via detectSubtitleFormat and createSubtitleParser', () => {
     const parser = createSubtitleParser();
-    expect(parser.supportedFormats).toEqual(['srt', 'vtt']);
+    expect(parser.supportedFormats).toEqual(['srt', 'vtt', 'ass', 'ssa']);
 
     expect(detectSubtitleFormat(readVttFixture('standard.vtt'))).toBe('vtt');
     expect(detectSubtitleFormat('1\n00:00:01,000 --> 00:00:02,000\nHi')).toBe('srt');

@@ -45,28 +45,80 @@ export function computeVideoSyncRank(candidate: SubtitleDiscoveryCandidate): num
   return 0;
 }
 
-function scoreCandidate(candidate: SubtitleDiscoveryCandidate): number {
-  const originBonus = candidate.origin === 'local' ? 1000 : 100;
-  const syncAddonBonus = candidate.metadata.syncedByAddon === true ? 160 : 0;
-  const hashBonus = candidate.metadata.moviehashMatch === true ? 130 : 0;
+export const JOINT_HASH_COMPATIBILITY_BONUS = 20;
+export const SOFT_HI_TIEBREAKER_PENALTY = -3;
+
+export interface CandidateScoreExplanation {
+  readonly total: number;
+  readonly components: {
+    readonly origin: number;
+    readonly syncAddon: number;
+    readonly hash: number;
+    readonly quotaSaver: number;
+    readonly confidence: number;
+    readonly release: number;
+    readonly downloads: number;
+    readonly hearingImpaired: number;
+  };
+  readonly reasons: readonly string[];
+}
+
+export function explainCandidateScore(
+  candidate: SubtitleDiscoveryCandidate,
+): CandidateScoreExplanation {
+  const origin = candidate.origin === 'local' ? 1000 : 100;
+  const syncAddon = candidate.metadata.syncedByAddon === true ? 160 : 0;
+  const hash = candidate.metadata.moviehashMatch === true ? 130 : 0;
   // Prefer quota-free unlimited v3 ahead of quota-limited v1 when sync quality is equal
-  const quotaSaverBonus = candidate.providerName === 'stremio-opensubtitles-v3' ? 12 : 0;
-  const confidenceScore = CONFIDENCE_RANK[candidate.confidence] * 25;
-  const releaseBonus =
+  const quotaSaver = candidate.providerName === 'stremio-opensubtitles-v3' ? 12 : 0;
+  const confidence = CONFIDENCE_RANK[candidate.confidence] * 25;
+  const release =
     typeof candidate.metadata.releaseScore === 'number' ? candidate.metadata.releaseScore : 0;
-  const downloadsBonus =
+  const downloads =
     typeof candidate.metadata.downloadCount === 'number'
       ? Math.min(candidate.metadata.downloadCount / 100_000, 9)
       : 0;
-  return (
-    originBonus +
-    syncAddonBonus +
-    hashBonus +
-    quotaSaverBonus +
-    confidenceScore +
-    releaseBonus +
-    downloadsBonus
-  );
+  // Soft, non-excluding preference for non-HI tracks when all stronger signals are comparable
+  const hearingImpaired =
+    candidate.metadata.hearingImpaired === true ? SOFT_HI_TIEBREAKER_PENALTY : 0;
+
+  const reasons: string[] = [
+    candidate.origin === 'local' ? 'local origin (+1000)' : 'external origin (+100)',
+  ];
+  if (syncAddon > 0) reasons.push(`synced by addon (+${syncAddon})`);
+  if (hash > 0) reasons.push(`exact moviehash match (+${hash})`);
+  if (quotaSaver > 0) reasons.push(`quota-free provider (+${quotaSaver})`);
+  reasons.push(`confidence=${candidate.confidence} (+${confidence})`);
+  if (release !== 0) reasons.push(`release similarity (${release > 0 ? '+' : ''}${release})`);
+  if (downloads > 0) reasons.push(`popularity (+${downloads.toFixed(2)})`);
+  if (hearingImpaired < 0) reasons.push(`soft non-HI tie-breaker (${hearingImpaired})`);
+
+  return {
+    total:
+      origin +
+      syncAddon +
+      hash +
+      quotaSaver +
+      confidence +
+      release +
+      downloads +
+      hearingImpaired,
+    components: {
+      origin,
+      syncAddon,
+      hash,
+      quotaSaver,
+      confidence,
+      release,
+      downloads,
+      hearingImpaired,
+    },
+    reasons,
+  };
+}
+
+function scoreCandidate(candidate: SubtitleDiscoveryCandidate): number {
+  return explainCandidateScore(candidate).total;
 }
 
 export function rankEligibleCandidates(
@@ -120,6 +172,22 @@ export function filterCandidatesBySourcePreference(
   });
 }
 
+function computeJointPairScore(
+  p: SubtitleDiscoveryCandidate,
+  s: SubtitleDiscoveryCandidate,
+): number {
+  const pRel = p.metadata.releaseName ?? p.metadata.filename;
+  const sRel = s.metadata.releaseName ?? s.metadata.filename;
+  const coReleaseBonus =
+    pRel && sRel ? Math.max(0, computeReleaseSimilarity(pRel, sRel)) * 0.65 : 0;
+  // Synergy bonus only when BOTH tracks have verified moviehash matches against the same video
+  const jointHashBonus =
+    p.metadata.moviehashMatch === true && s.metadata.moviehashMatch === true
+      ? JOINT_HASH_COMPATIBILITY_BONUS
+      : 0;
+  return scoreCandidate(p) + scoreCandidate(s) + coReleaseBonus + jointHashBonus;
+}
+
 /**
  * Builds up to `maxPairs` (1..5) distinct, release-matched `(primary, secondary)` candidate pairs
  * mimicking DualSubs's multi-option Stremio menu (`Dual EN+PT-BR 1`, `2`, `3`...).
@@ -140,14 +208,10 @@ export function selectRankedCandidatePairs(
   const allCombos: RankedCandidatePair[] = [];
   for (const p of topP) {
     for (const s of topS) {
-      const pRel = p.metadata.releaseName ?? p.metadata.filename;
-      const sRel = s.metadata.releaseName ?? s.metadata.filename;
-      const coReleaseBonus =
-        pRel && sRel ? Math.max(0, computeReleaseSimilarity(pRel, sRel)) * 0.65 : 0;
       allCombos.push({
         primary: p,
         secondary: s,
-        score: scoreCandidate(p) + scoreCandidate(s) + coReleaseBonus,
+        score: computeJointPairScore(p, s),
       });
     }
   }
@@ -186,8 +250,7 @@ export function selectRankedCandidatePairs(
 
 /**
  * Selects a verified primary + secondary bilingual pair, applying co-release pairing
- * so that when one track is anchored to a specific release (or neither has a video filename),
- * the companion track prefers the exact same release cut (e.g. both YIFY/BrRip or both WEB-DL).
+ * and joint-hash compatibility so both tracks align cleanly to the same video cut.
  */
 export function matchBilingualPair(
   identity: StremioContentIdentity,
@@ -226,18 +289,14 @@ export function matchBilingualPair(
     };
   }
 
-  // Co-release optimization among top 5 primary x top 5 secondary candidates
+  // Co-release + joint-hash optimization among top 5 primary x top 5 secondary candidates
   let bestPair = { p: firstP, s: firstS, total: -Infinity };
   const topP = pRanked.slice(0, 5);
   const topS = sRanked.slice(0, 5);
 
   for (const p of topP) {
     for (const s of topS) {
-      const pRel = p.metadata.releaseName ?? p.metadata.filename;
-      const sRel = s.metadata.releaseName ?? s.metadata.filename;
-      const coReleaseBonus =
-        pRel && sRel ? Math.max(0, computeReleaseSimilarity(pRel, sRel)) * 0.65 : 0;
-      const total = scoreCandidate(p) + scoreCandidate(s) + coReleaseBonus;
+      const total = computeJointPairScore(p, s);
       if (total > bestPair.total) {
         bestPair = { p, s, total };
       }

@@ -1,4 +1,5 @@
 import type { SubtitleFormat, SubtitleParseResult } from '@subtitleme/shared-types';
+import { parseAss } from './ass-parser';
 import { finalizeParseResult } from './blocks';
 import { detectSubtitleFormat } from './detect-format';
 import { parseSrt } from './srt-parser';
@@ -14,6 +15,8 @@ export interface ParseOptions {
   dropEmptyCues?: boolean;
   /** Whether to allow zero-duration cues (start === end). Defaults to false. */
   allowZeroDuration?: boolean;
+  /** Optional maximum input size in UTF-8 bytes (enforced by ASS/SSA parser). */
+  maxInputBytes?: number;
 }
 
 export interface SubtitleParser {
@@ -21,7 +24,7 @@ export interface SubtitleParser {
   parse(content: string, options?: ParseOptions): SubtitleParseResult;
 }
 
-export const SUPPORTED_SUBTITLE_FORMATS: readonly SubtitleFormat[] = ['srt', 'vtt'];
+export const SUPPORTED_SUBTITLE_FORMATS: readonly SubtitleFormat[] = ['srt', 'vtt', 'ass', 'ssa'];
 
 /**
  * Unified subtitle parsing API supporting explicit format dispatch or automatic detection.
@@ -51,6 +54,17 @@ export function parseSubtitle(
     });
   }
 
+  if (resolvedFormat === 'ass' || resolvedFormat === 'ssa') {
+    return parseAss(content, {
+      formatVariant: resolvedFormat,
+      ...(options.dropEmptyCues !== undefined ? { dropEmptyCues: options.dropEmptyCues } : {}),
+      ...(options.allowZeroDuration !== undefined
+        ? { allowZeroDuration: options.allowZeroDuration }
+        : {}),
+      ...(options.maxInputBytes !== undefined ? { maxInputBytes: options.maxInputBytes } : {}),
+    });
+  }
+
   const { content: withoutBom, hasBom } = stripBom(content);
   const isEmpty = withoutBom.trim().length === 0;
 
@@ -63,7 +77,7 @@ export function parseSubtitle(
         severity: 'error',
         message: isEmpty
           ? 'Subtitle input is empty or contains only whitespace.'
-          : 'Unable to detect a supported subtitle format (.srt or .vtt).',
+          : 'Unable to detect a supported subtitle format (.srt, .vtt, .ass, or .ssa).',
         line: 1,
       },
     ],
@@ -88,11 +102,19 @@ export function createSubtitleParser(): SubtitleParser {
 }
 
 export { detectSubtitleFormat } from './detect-format';
+export {
+  MAX_ASS_INPUT_BYTES,
+  normalizeAssText,
+  parseAss,
+  type AssParseOptions,
+  type NormalizedAssTextResult,
+} from './ass-parser';
 export { parseSrt, type SrtParseOptions } from './srt-parser';
 export { parseVtt, type VttParseOptions } from './vtt-parser';
 export {
   formatTimestamp,
   normalizeTimestamp,
+  parseAssTimestamp,
   parseSrtTimestamp,
   parseVttTimestamp,
 } from './timestamp';

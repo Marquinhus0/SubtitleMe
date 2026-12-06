@@ -25,6 +25,10 @@ import {
   type StremioOpenSubtitlesV3Options,
 } from '../discovery/stremio-opensubtitles-v3-provider';
 import {
+  SubdlDiscoveryProvider,
+  type SubdlDiscoveryOptions,
+} from '../discovery/subdl-discovery-provider';
+import {
   SubtitleSyncAddonProvider,
   type SubtitleSyncProviderOptions,
 } from '../discovery/subtitle-sync-provider';
@@ -37,12 +41,14 @@ export interface StremioAddonServerOptions {
   baseUrl?: string;
   /** Optional legacy single sourceProvider override (primarily for tests/fixtures). */
   sourceProvider?: SubtitleSourceProvider;
-  /** Optional custom discovery providers (defaults to LocalDiscoveryProvider + opt-in OpenSubtitles). */
+  /** Optional custom discovery providers (defaults to LocalDiscoveryProvider + opt-in external providers). */
   discoveryProviders?: readonly SubtitleDiscoveryProvider[];
   /** Opt-in OpenSubtitles REST API v1 configuration (disabled by default). */
   openSubtitlesOptions?: OpenSubtitlesDiscoveryOptions;
   /** Opt-in Stremio OpenSubtitles v3 addon configuration (disabled by default). */
   openSubtitlesV3Options?: StremioOpenSubtitlesV3Options;
+  /** Opt-in SubDL BYOK API v1 configuration (disabled by default). */
+  subdlOptions?: SubdlDiscoveryOptions;
   /** Opt-in Subtitle Sync (subtitlesync.stream) addon configuration (disabled by default). */
   subtitleSyncOptions?: SubtitleSyncProviderOptions;
   /** Optional diagnostic callback invoked on Stremio subtitle requests. */
@@ -94,7 +100,7 @@ export async function startStremioAddonServer(
     });
   const companionAuth = options.companionAuth ?? new CompanionAuth();
 
-  // Build discovery providers: local Companion first, then Subtitle Sync, OpenSubtitles v1, and OpenSubtitles v3
+  // Build discovery providers: local Companion first, then opt-in external providers
   const subtitleSyncAddon = new SubtitleSyncAddonProvider(
     options.subtitleSyncOptions ?? { enabled: false },
   );
@@ -104,9 +110,16 @@ export async function startStremioAddonServer(
   const openSubtitlesV3 = new StremioOpenSubtitlesV3Provider(
     options.openSubtitlesV3Options ?? { enabled: false },
   );
+  const subdlProvider = new SubdlDiscoveryProvider(options.subdlOptions ?? { enabled: false });
   const providers: SubtitleDiscoveryProvider[] = options.discoveryProviders
     ? [...options.discoveryProviders]
-    : [new LocalDiscoveryProvider(companionStore), subtitleSyncAddon, openSubtitlesV1, openSubtitlesV3];
+    : [
+        new LocalDiscoveryProvider(companionStore),
+        subtitleSyncAddon,
+        openSubtitlesV1,
+        openSubtitlesV3,
+        subdlProvider,
+      ];
   const discoveryOrchestrator = new SubtitleDiscoveryOrchestrator(providers);
 
   // Base URL is finalized once the OS assigns an ephemeral port (when port === 0)
@@ -129,6 +142,8 @@ export async function startStremioAddonServer(
       v1Enabled: openSubtitlesV1.isEnabled(),
       v1ApiKey: openSubtitlesV1.getApiKeyForPersistence(),
       v3Enabled: openSubtitlesV3.isEnabled(),
+      subdlEnabled: subdlProvider.isEnabled(),
+      subdlApiKey: subdlProvider.getApiKeyForPersistence(),
     };
     // Fail-closed: encrypts via OS key vault + AES-256-GCM; never writes plaintext
     persistence.writeEncryptedJsonFile(PROVIDERS_ENCRYPTED_FILENAME, PROVIDERS_PURPOSE, data);
@@ -164,6 +179,12 @@ export async function startStremioAddonServer(
         }
         if (!options.openSubtitlesV3Options && typeof saved.v3Enabled === 'boolean') {
           openSubtitlesV3.setEnabled(saved.v3Enabled);
+        }
+        if (!options.subdlOptions && typeof saved.subdlApiKey === 'string' && saved.subdlApiKey) {
+          subdlProvider.configure({
+            enabled: saved.subdlEnabled === true,
+            apiKey: saved.subdlApiKey,
+          });
         }
       }
     } catch {
@@ -202,6 +223,7 @@ export async function startStremioAddonServer(
           getBaseUrl: () => resolvedBaseUrl,
           openSubtitlesV1,
           openSubtitlesV3,
+          subdlProvider,
           subtitleSyncAddon,
           settingsStore,
           persistenceEnabled: () => persistence.isEnabled(),

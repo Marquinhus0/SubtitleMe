@@ -1,6 +1,6 @@
 export type SubtitleSource = 'player' | 'local';
 
-export type SubtitleFormat = 'srt' | 'vtt';
+export type SubtitleFormat = 'srt' | 'vtt' | 'ass' | 'ssa';
 
 export type SubtitleSlot = 'primary' | 'secondary';
 
@@ -35,7 +35,10 @@ export type SubtitleDiagnosticSeverity = 'info' | 'warning' | 'error';
 export type SubtitleDiagnosticCode =
   | 'EMPTY_INPUT'
   | 'UNSUPPORTED_FORMAT'
+  | 'INPUT_TOO_LARGE'
   | 'MISSING_VTT_HEADER'
+  | 'MISSING_EVENTS_SECTION'
+  | 'INVALID_EVENTS_FORMAT'
   | 'INVALID_TIMESTAMP'
   | 'INVALID_TIMESTAMP_ORDER'
   | 'ZERO_DURATION_CUE'
@@ -43,7 +46,8 @@ export type SubtitleDiagnosticCode =
   | 'EMPTY_CUE_TEXT'
   | 'DUPLICATE_CUE_ID'
   | 'OVERLAPPING_CUES'
-  | 'UNSUPPORTED_MARKUP_STRIPPED';
+  | 'UNSUPPORTED_MARKUP_STRIPPED'
+  | 'VECTOR_DRAWING_STRIPPED';
 
 export interface SubtitleDiagnostic {
   code: SubtitleDiagnosticCode;
@@ -69,6 +73,9 @@ export interface SubtitleParseMetadata {
   styles?: string[];
   regions?: string[];
   notesCount?: number;
+  scriptType?: string;
+  playResX?: number;
+  playResY?: number;
 }
 
 export interface SubtitleParseResult {

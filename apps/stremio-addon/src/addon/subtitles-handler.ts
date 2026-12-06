@@ -53,6 +53,7 @@ function shortProviderBadge(providerName: string | undefined): string {
   ) {
     return 'OS';
   }
+  if (providerName === 'subdl-api-v1') return 'SubDL';
   if (providerName === 'local-companion-discovery') return 'Local';
   return 'Auto';
 }
@@ -179,11 +180,23 @@ export function createSubtitlesHandler(deps: SubtitlesHandlerDeps) {
           const botBadge = config.order === 'secondary-top' ? pBadge : sBadge;
           const pct = delivery.syncPercent ?? 85;
           const hasSyncAddon = pBadge === 'Sync' || sBadge === 'Sync' ? 1 : 0;
-          return { token: delivery.token, url: delivery.url, topBadge, botBadge, pct, hasSyncAddon };
+          const isHealthy = delivery.pairQuality?.status === 'suspect' ? 0 : 1;
+          return {
+            token: delivery.token,
+            url: delivery.url,
+            topBadge,
+            botBadge,
+            pct,
+            hasSyncAddon,
+            isHealthy,
+          };
         });
 
-        // Order options so Subtitle Sync / highest cue-overlap % is always #1 in Stremio's menu
-        rawBuilt.sort((a, b) => b.hasSyncAddon - a.hasSyncAddon || b.pct - a.pct);
+        // Order options so healthy pairs come before suspect pairs, then Subtitle Sync, then highest cue-overlap %
+        rawBuilt.sort(
+          (a, b) =>
+            b.isHealthy - a.isHealthy || b.hasSyncAddon - a.hasSyncAddon || b.pct - a.pct,
+        );
 
         const revealBadge =
           (config.revealMs ?? 0) > 0

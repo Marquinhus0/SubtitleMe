@@ -141,16 +141,53 @@ export {
   type StremioOpenSubtitlesV3Options,
 } from './discovery/stremio-opensubtitles-v3-provider';
 export {
+  SUBDL_API_ALLOWED_HOSTS,
+  SUBDL_API_BASE_URL,
+  SUBDL_DEFAULT_TIMEOUT_MS,
+  SUBDL_DOWNLOAD_ALLOWED_HOSTS,
+  SUBDL_DOWNLOAD_BASE_URL,
+  SubdlDiscoveryProvider,
+  type SubdlDiagnostics,
+  type SubdlDiscoveryOptions,
+  type SubdlErrorCode,
+} from './discovery/subdl-discovery-provider';
+export {
   SubtitleSyncAddonProvider,
   type SubtitleSyncProviderOptions,
 } from './discovery/subtitle-sync-provider';
-export { computeReleaseSimilarity } from './discovery/release-similarity';
+export {
+  GENERIC_GROUP_TOKENS,
+  KNOWN_GROUPS,
+  computeReleaseSimilarity,
+  explainReleaseSimilarity,
+  extractReleaseAttributes,
+  extractReleaseGroup,
+  type ReleaseAttributes,
+  type ReleaseDistributionFormat,
+  type ReleasePlatform,
+  type ReleaseResolution,
+  type ReleaseScoreFactor,
+  type ReleaseSimilarityExplanation,
+  type ReleaseSourceFamily,
+} from './discovery/release-similarity';
+export {
+  EXTREME_TRUNCATION_CUE_RATIO,
+  EXTREME_TRUNCATION_SPAN_RATIO,
+  LOW_SYNC_PERCENT_THRESHOLD,
+  SHORT_TRACK_CUE_THRESHOLD,
+  evaluateBilingualPairQuality,
+  type BilingualPairQualityReport,
+  type BilingualPairQualityStatus,
+} from './discovery/pair-quality';
 export {
   alignSecondaryCuesToPrimary,
   computeCueSyncPercent,
   type AutoSyncAlignmentResult,
 } from './delivery/auto-sync';
 export {
+  JOINT_HASH_COMPATIBILITY_BONUS,
+  SOFT_HI_TIEBREAKER_PENALTY,
+  explainCandidateScore,
   filterCandidatesBySourcePreference,
   matchBilingualPair,
   selectBestCandidate,
@@ -158,8 +195,68 @@ export {
   type BilingualMatchIncomplete,
   type BilingualMatchResult,
   type BilingualMatchSuccess,
+  type CandidateScoreExplanation,
   type RankedCandidatePair,
 } from './discovery/subtitle-matcher';
+export {
+  HttpCancelledError,
+  HttpConnectionError,
+  HttpTimeoutError,
+  PayloadTooLargeError,
+  buildSortedQueryString,
+  fetchWithTimeout,
+  readDecodedSubtitleResponse,
+  readResponseBytesWithLimit,
+  type FetchWithTimeoutOptions,
+  type HttpNetworkErrorCode,
+  type ReadBytesLimitOptions,
+} from './network/http-client';
+export {
+  BoundedByteTtlCache,
+  BoundedTtlCache,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_BYTES,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_ENTRY_BYTES,
+  DeadUrlCache,
+  ProviderCircuitBreaker,
+  SingleflightGroup,
+  estimateValueByteLength,
+  parseRetryAfterMs,
+  type BoundedByteTtlCacheOptions,
+  type BoundedByteTtlCacheStats,
+  type BoundedTtlCacheOptions,
+  type CircuitBreakerReason,
+  type CircuitBreakerState,
+  type DeadUrlCacheOptions,
+  type ProviderCircuitBreakerOptions,
+} from './network/resilience';
+export {
+  ALLOWED_ZIP_SUBTITLE_EXTENSIONS,
+  MAX_ZIP_COMPRESSED_BYTES,
+  MAX_ZIP_COMPRESSION_RATIO,
+  MAX_ZIP_ENTRIES,
+  MAX_ZIP_UNCOMPRESSED_BYTES,
+  SafeZipError,
+  computeCrc32,
+  extractSubtitlesFromZip,
+  isZipMagicBytes,
+  type AllowedZipSubtitleExtension,
+  type ExtractedZipSubtitleEntry,
+  type SafeZipErrorCode,
+  type SafeZipExtractionResult,
+  type SafeZipExtractorOptions,
+} from './network/safe-zip-extractor';
+export {
+  OPENSUBTITLES_API_ALLOWED_HOSTS,
+  OPENSUBTITLES_DOWNLOAD_ALLOWED_HOSTS,
+  STREMIO_OPENSUBTITLES_V3_ALLOWED_HOSTS,
+  UnsafeUrlError,
+  extractAllowedHttpsHost,
+  fetchWithStrictAllowlist,
+  redactSecrets,
+  validateAllowedHttpsUrl,
+  type StrictAllowlistFetchOptions,
+  type UnsafeUrlErrorCode,
+} from './network/url-security';
 export {
   startStremioAddonServer,
   type RunningStremioAddonServer,

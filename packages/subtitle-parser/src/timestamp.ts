@@ -3,6 +3,7 @@ import type { SubtitleFormat } from '@subtitleme/shared-types';
 const SRT_TIMESTAMP_RE = /^(\d{1,3}):(\d{2}):(\d{2})[,.](\d{3})$/;
 const VTT_FULL_TIMESTAMP_RE = /^(\d{1,3}):(\d{2}):(\d{2})\.(\d{3})$/;
 const VTT_SHORT_TIMESTAMP_RE = /^(\d{2}):(\d{2})\.(\d{3})$/;
+const ASS_TIMESTAMP_RE = /^(\d{1,3}):(\d{2}):(\d{2})\.(\d{2})$/;
 
 function toMilliseconds(hours: number, minutes: number, seconds: number, ms: number): number | null {
   if (
@@ -66,15 +67,38 @@ export function parseVttTimestamp(raw: string): number | null {
 }
 
 /**
- * Unified timestamp parser dispatching by subtitle format.
+ * Parses an ASS/SSA timestamp (`H:MM:SS.cc`, where `cc` is centiseconds 00..99)
+ * into integer milliseconds without floating-point arithmetic.
  */
-export function normalizeTimestamp(raw: string, format: SubtitleFormat): number | null {
-  return format === 'srt' ? parseSrtTimestamp(raw) : parseVttTimestamp(raw);
+export function parseAssTimestamp(raw: string): number | null {
+  const trimmed = raw.trim();
+  const match = ASS_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return null;
+
+  const hours = Number.parseInt(match[1] ?? '', 10);
+  const minutes = Number.parseInt(match[2] ?? '', 10);
+  const seconds = Number.parseInt(match[3] ?? '', 10);
+  const centiseconds = Number.parseInt(match[4] ?? '', 10);
+
+  if (!Number.isInteger(centiseconds) || centiseconds < 0 || centiseconds > 99) {
+    return null;
+  }
+
+  return toMilliseconds(hours, minutes, seconds, centiseconds * 10);
 }
 
 /**
- * Formats non-negative integer milliseconds into canonical SRT (`HH:MM:SS,mmm`)
- * or WebVTT (`HH:MM:SS.mmm`) timestamp syntax.
+ * Unified timestamp parser dispatching by subtitle format.
+ */
+export function normalizeTimestamp(raw: string, format: SubtitleFormat): number | null {
+  if (format === 'srt') return parseSrtTimestamp(raw);
+  if (format === 'vtt') return parseVttTimestamp(raw);
+  return parseAssTimestamp(raw);
+}
+
+/**
+ * Formats non-negative integer milliseconds into canonical SRT (`HH:MM:SS,mmm`),
+ * WebVTT (`HH:MM:SS.mmm`), or ASS/SSA (`H:MM:SS.cc`) timestamp syntax.
  */
 export function formatTimestamp(ms: number, format: SubtitleFormat): string {
   if (!Number.isFinite(ms) || ms < 0) {
@@ -88,6 +112,14 @@ export function formatTimestamp(ms: number, format: SubtitleFormat): string {
   const totalMinutes = Math.floor(totalSeconds / 60);
   const minutes = totalMinutes % 60;
   const hours = Math.floor(totalMinutes / 60);
+
+  if (format === 'ass' || format === 'ssa') {
+    const centiseconds = Math.floor(milliseconds / 10);
+    const mm = String(minutes).padStart(2, '0');
+    const ss = String(seconds).padStart(2, '0');
+    const cc = String(centiseconds).padStart(2, '0');
+    return `${hours}:${mm}:${ss}.${cc}`;
+  }
 
   const hh = String(hours).padStart(2, '0');
   const mm = String(minutes).padStart(2, '0');

@@ -1,16 +1,14 @@
 import type { SubtitleFormat } from '@subtitleme/shared-types';
-import { parseSubtitle } from '@subtitleme/subtitle-parser';
+import { detectSubtitleFormat, parseSubtitle } from '@subtitleme/subtitle-parser';
 import { findLanguageDescriptor } from '../config/addon-config';
 import { MAX_COMPANION_SUBTITLE_BYTES } from './companion-config';
 import type { CompanionUploadRequest, ContentAssociationKind } from './companion-types';
 
-const ALLOWED_EXTENSION_RE = /\.(srt|vtt)$/i;
+const ALLOWED_EXTENSION_RE = /\.(srt|vtt|ass|ssa)$/i;
 const STREMIO_IMDB_ID_RE = /^tt\d{5,12}(?::\d{1,4}:\d{1,4})?$/;
 const SAFE_USER_CONTENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,95}$/;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
-const SRT_TIMESTAMP_RE = /\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{3}/;
-const VTT_HEADER_RE = /^\uFEFF?WEBVTT(?:[ \t].*)?(?:\r?\n|$)/;
 const BINARY_DISALLOWED_RE = /\0/;
 const HTML_SCRIPT_INJECTION_RE = /<\s*(?:!doctype|html|script|iframe|object|embed)\b/i;
 
@@ -111,7 +109,7 @@ export function validateSubtitleFilename(rawFilename: unknown): {
   if (!extMatch?.[1]) {
     return {
       valid: false,
-      error: 'Unsupported subtitle extension. Only .srt and .vtt files are accepted.',
+      error: 'Unsupported subtitle extension. Only .srt, .vtt, .ass, and .ssa files are accepted.',
     };
   }
 
@@ -126,10 +124,10 @@ export function validateSubtitleFilename(rawFilename: unknown): {
 /**
  * Validates a Companion subtitle upload end-to-end:
  * 1. Rejects extraneous credential or URL fields.
- * 2. Validates contentId, language, filename, and extension.
+ * 2. Validates contentId, language, filename, and extension (.srt, .vtt, .ass, .ssa).
  * 3. Enforces 5 MB byte cap.
  * 4. Inspects real content bytes to detect spoofed extensions, binary data, or HTML/scripts.
- * 5. Parses with `@subtitleme/subtitle-parser` and requires >= 1 valid cue.
+ * 5. Detects structural format via `detectSubtitleFormat` and parses with `@subtitleme/subtitle-parser`.
  */
 export function validateCompanionUpload(
   rawPayload: unknown,
@@ -189,7 +187,7 @@ export function validateCompanionUpload(
     };
   }
 
-  // Reject binary payloads or HTML/script documents disguised as .srt/.vtt
+  // Reject binary payloads or HTML/script documents disguised as subtitles
   if (BINARY_DISALLOWED_RE.test(payload.content)) {
     return {
       ok: false,
@@ -206,37 +204,39 @@ export function validateCompanionUpload(
     };
   }
 
-  const trimmedContent = payload.content.trimStart();
   const declaredFormat = filenameCheck.declaredFormat;
 
-  // Verify real file signature matches declared extension (blocks spoofed extensions)
-  if (declaredFormat === 'vtt' && !VTT_HEADER_RE.test(trimmedContent)) {
+  // Detect real structural format from content alone (never trust extension alone)
+  const structuralFormat = detectSubtitleFormat(payload.content);
+  if (!structuralFormat) {
     return {
       ok: false,
       statusCode: 400,
-      error: 'File has .vtt extension but does not start with a valid WEBVTT header.',
+      error: `File has .${declaredFormat} extension but content does not match a valid supported subtitle format.`,
     };
   }
 
-  if (declaredFormat === 'srt') {
-    if (VTT_HEADER_RE.test(trimmedContent)) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: 'File has .srt extension but contains a WebVTT header. Rename to .vtt or upload valid SRT.',
-      };
-    }
-    if (!SRT_TIMESTAMP_RE.test(trimmedContent)) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: 'File has .srt extension but does not contain valid SRT timing blocks.',
-      };
-    }
+  const isCompatibleFamily =
+    structuralFormat === declaredFormat ||
+    ((declaredFormat === 'ass' || declaredFormat === 'ssa') &&
+      (structuralFormat === 'ass' || structuralFormat === 'ssa'));
+
+  if (!isCompatibleFamily) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `File has .${declaredFormat} extension but content is detected as .${structuralFormat}. Rename the file or upload matching content.`,
+    };
   }
 
+  // Resolve final format (preserves .ssa when header is ambiguous between ass/ssa)
+  const effectiveFormat: SubtitleFormat =
+    declaredFormat === 'ass' || declaredFormat === 'ssa'
+      ? (detectSubtitleFormat(payload.content, filenameCheck.filename) ?? structuralFormat)
+      : structuralFormat;
+
   // Parse using shared @subtitleme/subtitle-parser
-  const parsed = parseSubtitle(payload.content, declaredFormat);
+  const parsed = parseSubtitle(payload.content, effectiveFormat);
   if (parsed.status === 'error' || parsed.cues.length === 0) {
     return {
       ok: false,
@@ -253,7 +253,7 @@ export function validateCompanionUpload(
       contentId: contentIdCheck.normalized,
       associationKind: contentIdCheck.kind,
       language: langDesc.bcp47,
-      format: declaredFormat,
+      format: effectiveFormat,
       filename: filenameCheck.filename,
       content: payload.content,
       byteLength,

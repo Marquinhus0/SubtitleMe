@@ -13,6 +13,7 @@ import {
 import type { CompanionSubtitleStore } from './companion-store';
 import type { OpenSubtitlesDiscoveryProvider } from '../discovery/opensubtitles-discovery-provider';
 import type { StremioOpenSubtitlesV3Provider } from '../discovery/stremio-opensubtitles-v3-provider';
+import type { SubdlDiscoveryProvider } from '../discovery/subdl-discovery-provider';
 import type { SubtitleSyncAddonProvider } from '../discovery/subtitle-sync-provider';
 import type { RuntimeSettingsStore } from '../config/runtime-settings';
 import type {
@@ -30,6 +31,7 @@ export interface CompanionRoutesDeps {
   readonly getBaseUrl: () => string;
   readonly openSubtitlesV1?: OpenSubtitlesDiscoveryProvider;
   readonly openSubtitlesV3?: StremioOpenSubtitlesV3Provider;
+  readonly subdlProvider?: SubdlDiscoveryProvider;
   readonly subtitleSyncAddon?: SubtitleSyncAddonProvider;
   readonly settingsStore?: RuntimeSettingsStore;
   readonly persistenceEnabled?: () => boolean;
@@ -247,11 +249,16 @@ export function handleCompanionRoutes(
       v3: {
         enabled: deps.openSubtitlesV3?.isEnabled() ?? false,
       },
+      subdl: {
+        enabled: deps.subdlProvider?.isEnabled() ?? false,
+        hasApiKey: deps.subdlProvider?.hasApiKey() ?? false,
+        diagnostics: deps.subdlProvider?.getDiagnostics() ?? { lastStatus: 'DISABLED' },
+      },
     });
     return true;
   }
 
-  // POST /companion/opensubtitles — configure runtime Subtitle Sync URL, OpenSubtitles REST API v1 key & Stremio v3
+  // POST /companion/opensubtitles — configure runtime Subtitle Sync URL, OpenSubtitles REST API v1 key, Stremio v3 & SubDL BYOK key
   if (req.method === 'POST' && urlPath === '/companion/opensubtitles') {
     const authResult = deps.auth.authorizeRequest(req, true);
     if (!authResult.authorized) {
@@ -270,6 +277,8 @@ export function handleCompanionRoutes(
         v1Enabled?: unknown;
         apiKey?: unknown;
         v3Enabled?: unknown;
+        subdlEnabled?: unknown;
+        subdlApiKey?: unknown;
       };
 
       if (deps.subtitleSyncAddon) {
@@ -304,6 +313,17 @@ export function handleCompanionRoutes(
         deps.openSubtitlesV3.setEnabled(payload.v3Enabled);
       }
 
+      if (deps.subdlProvider) {
+        const subdlUpdate: { enabled?: boolean; apiKey?: string } = {};
+        if (typeof payload.subdlApiKey === 'string') {
+          subdlUpdate.apiKey = payload.subdlApiKey;
+        }
+        if (typeof payload.subdlEnabled === 'boolean') {
+          subdlUpdate.enabled = payload.subdlEnabled;
+        }
+        deps.subdlProvider.configure(subdlUpdate);
+      }
+
       deps.onSaveProviders?.();
 
       sendJson(res, 200, {
@@ -318,6 +338,11 @@ export function handleCompanionRoutes(
         },
         v3: {
           enabled: deps.openSubtitlesV3?.isEnabled() ?? false,
+        },
+        subdl: {
+          enabled: deps.subdlProvider?.isEnabled() ?? false,
+          hasApiKey: deps.subdlProvider?.hasApiKey() ?? false,
+          diagnostics: deps.subdlProvider?.getDiagnostics() ?? { lastStatus: 'DISABLED' },
         },
       });
     });

@@ -1,6 +1,32 @@
 import type { SubtitleFormat } from '@subtitleme/shared-types';
+import { detectSubtitleFormat, parseSubtitle } from '@subtitleme/subtitle-parser';
 import { findLanguageDescriptor } from '../config/addon-config';
 import { MAX_SOURCE_SUBTITLE_BYTES } from '../delivery/subtitle-file-service';
+import {
+  HttpCancelledError,
+  HttpTimeoutError,
+  PayloadTooLargeError,
+  buildSortedQueryString,
+  fetchWithTimeout,
+  readDecodedSubtitleResponse,
+} from '../network/http-client';
+import {
+  BoundedByteTtlCache,
+  BoundedTtlCache,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_BYTES,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_ENTRY_BYTES,
+  DeadUrlCache,
+  ProviderCircuitBreaker,
+  SingleflightGroup,
+  type BoundedByteTtlCacheStats,
+  type CircuitBreakerState,
+} from '../network/resilience';
+import {
+  OPENSUBTITLES_DOWNLOAD_ALLOWED_HOSTS,
+  UnsafeUrlError,
+  extractAllowedHttpsHost,
+  fetchWithStrictAllowlist,
+} from '../network/url-security';
 import type { RawSubtitleAsset } from '../sources/subtitle-source.interface';
 import {
   OPENSUBTITLES_DEFAULT_BASE_URL,
@@ -31,15 +57,23 @@ export interface OpenSubtitlesDiscoveryOptions {
   /** Bounded in-memory download cache TTL (default 15 minutes) to conserve API quota. */
   downloadCacheTtlMs?: number;
   maxCachedDownloads?: number;
+  maxCachedDownloadBytes?: number;
+  maxCachedEntryBytes?: number;
+  /** Short-TTL in-memory search cache (default 5 minutes, external searches only). */
+  searchCacheTtlMs?: number;
+  maxCachedSearches?: number;
+  /** Negative cache TTL for 404/410 download URLs (default 15 minutes). */
+  deadUrlCacheTtlMs?: number;
+  /** Circuit breaker cooldown for 401/403 auth failures (default 15 minutes). */
+  authCooldownMs?: number;
+  /** Default circuit breaker cooldown for 429 without Retry-After (default 60 seconds). */
+  rateLimitCooldownMs?: number;
   maxSubtitleBytes?: number;
   fetchFn?: typeof fetch;
   nowProvider?: () => number;
 }
 
-interface CachedExternalAsset {
-  asset: RawSubtitleAsset;
-  expiresAt: number;
-}
+const VALID_MOVIEHASH_RE = /^[0-9a-f]{16}$/i;
 
 function mapBcp47ToOpenSubtitlesLang(bcp47: string): string | null {
   const desc = findLanguageDescriptor(bcp47);
@@ -47,14 +81,12 @@ function mapBcp47ToOpenSubtitlesLang(bcp47: string): string | null {
   return desc.openSubtitlesV1Code ?? desc.bcp47.toLowerCase();
 }
 
-function detectSubtitleFormat(content: string, fileName?: string): SubtitleFormat {
-  if (/^\uFEFF?WEBVTT(?:[ \t].*)?(?:\r?\n|$)/.test(content.trimStart())) {
-    return 'vtt';
-  }
-  if (fileName && /\.vtt$/i.test(fileName)) {
-    return 'vtt';
-  }
-  return 'srt';
+function detectValidatedSubtitleFormat(content: string): SubtitleFormat | null {
+  const detected = detectSubtitleFormat(content);
+  if (!detected) return null;
+  const parsed = parseSubtitle(content, detected);
+  if (parsed.status === 'error' || parsed.cues.length === 0) return null;
+  return detected;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -68,9 +100,9 @@ function sleep(ms: number): Promise<void> {
  * Security & Compliance:
  * - Disabled by default (`enabled: false`); strictly opt-in.
  * - Never scrapes web pages, never invents endpoints, never uploads local files.
- * - Never logs or stores `apiKey` / `bearerToken` in candidates or cached assets.
+ * - Never logs or stores `apiKey` / `bearerToken` in candidates, caches, or circuit-breaker state.
  * - Controlled retry on transient `5xx` only (never retries `401`/`403` auth errors or `429` rate limits).
- * - Bounded in-memory download cache (`maxCachedDownloads`, `downloadCacheTtlMs`) to respect API quotas.
+ * - Bounded in-memory search & download caches, singleflight deduplication, dead-URL cache, and circuit breaker.
  */
 export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider {
   public readonly name = 'opensubtitles-rest-v1-discovery';
@@ -81,16 +113,20 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
   private bearerToken: string | undefined;
   private readonly userAgent: string;
   private readonly baseUrl: string;
+  private readonly allowedDownloadHosts: ReadonlySet<string>;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
-  private readonly downloadCacheTtlMs: number;
-  private readonly maxCachedDownloads: number;
   private readonly maxSubtitleBytes: number;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
 
-  private readonly downloadCache = new Map<number, CachedExternalAsset>();
+  private readonly downloadCache: BoundedByteTtlCache<RawSubtitleAsset>;
+  private readonly searchCache: BoundedTtlCache<readonly SubtitleDiscoveryCandidate[]>;
+  private readonly searchSingleflight = new SingleflightGroup<readonly SubtitleDiscoveryCandidate[]>();
+  private readonly downloadSingleflight = new SingleflightGroup<RawSubtitleAsset | null>();
+  private readonly deadUrlCache: DeadUrlCache;
+  private readonly circuitBreaker: ProviderCircuitBreaker;
   private diagnostics: OpenSubtitlesFetchDiagnostics = { lastStatus: 'DISABLED' };
 
   public constructor(options: OpenSubtitlesDiscoveryOptions = {}) {
@@ -99,14 +135,45 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
     this.bearerToken = options.bearerToken?.trim() || undefined;
     this.userAgent = options.userAgent ?? 'SubtitleMe v1.0.1';
     this.baseUrl = (options.baseUrl ?? OPENSUBTITLES_DEFAULT_BASE_URL).replace(/\/+$/, '');
+    const customHost = extractAllowedHttpsHost(this.baseUrl);
+    const hosts = new Set<string>(OPENSUBTITLES_DOWNLOAD_ALLOWED_HOSTS);
+    if (customHost) hosts.add(customHost);
+    this.allowedDownloadHosts = hosts;
     this.timeoutMs = options.timeoutMs ?? OPENSUBTITLES_DEFAULT_TIMEOUT_MS;
     this.maxRetries = Math.min(Math.max(options.maxRetries ?? 1, 0), 2);
     this.retryDelayMs = options.retryDelayMs ?? 150;
-    this.downloadCacheTtlMs = options.downloadCacheTtlMs ?? 15 * 60 * 1000;
-    this.maxCachedDownloads = options.maxCachedDownloads ?? 100;
     this.maxSubtitleBytes = options.maxSubtitleBytes ?? MAX_SOURCE_SUBTITLE_BYTES;
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.nowProvider ?? (() => Date.now());
+
+    this.downloadCache = new BoundedByteTtlCache<RawSubtitleAsset>({
+      ttlMs: options.downloadCacheTtlMs ?? 15 * 60 * 1000,
+      maxEntries: options.maxCachedDownloads ?? 100,
+      maxTotalBytes: options.maxCachedDownloadBytes ?? DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_BYTES,
+      maxEntryBytes: options.maxCachedEntryBytes ?? DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_ENTRY_BYTES,
+      nowProvider: this.now,
+    });
+    this.searchCache = new BoundedTtlCache<readonly SubtitleDiscoveryCandidate[]>({
+      ttlMs: options.searchCacheTtlMs ?? 5 * 60 * 1000,
+      maxEntries: options.maxCachedSearches ?? 200,
+      nowProvider: this.now,
+    });
+    this.deadUrlCache = new DeadUrlCache({
+      ttlMs: options.deadUrlCacheTtlMs ?? 15 * 60 * 1000,
+      deadStatuses: [404, 410],
+      nowProvider: this.now,
+    });
+    this.circuitBreaker = new ProviderCircuitBreaker({
+      ...(options.authCooldownMs !== undefined ? { authCooldownMs: options.authCooldownMs } : {}),
+      ...(options.rateLimitCooldownMs !== undefined
+        ? { defaultRateLimitCooldownMs: options.rateLimitCooldownMs }
+        : {}),
+      nowProvider: this.now,
+    });
+  }
+
+  public getDownloadCacheStats(): BoundedByteTtlCacheStats {
+    return this.downloadCache.getStats();
   }
 
   public isEnabled(): boolean {
@@ -122,11 +189,19 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
     return this.apiKey;
   }
 
+  public getCircuitBreakerState(): CircuitBreakerState {
+    return this.circuitBreaker.getState();
+  }
+
   public async probeConnection(): Promise<{ ok: boolean; status: number | string }> {
     if (!this.apiKey) return { ok: false, status: 'MISSING_API_KEY' };
     try {
+      const query = buildSortedQueryString([
+        ['imdb_id', '0133093'],
+        ['languages', 'en'],
+      ]);
       const res = await this.fetchWithTimeoutAndRetry(
-        `${this.baseUrl}/subtitles?imdb_id=0133093&languages=en`,
+        `${this.baseUrl}/subtitles?${query}`,
         { method: 'GET', headers: this.buildHeaders() },
       );
       return { ok: res.ok, status: res.status };
@@ -137,16 +212,33 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
 
   /**
    * Updates runtime opt-in OpenSubtitles REST API v1 configuration in-memory without logging secrets.
+   * Resets circuit breaker and search cache so updated credentials recover immediately.
    */
   public configure(update: { enabled?: boolean; apiKey?: string; bearerToken?: string }): void {
+    let credentialsOrModeChanged = false;
     if (typeof update.apiKey === 'string') {
-      this.apiKey = update.apiKey.trim();
+      const nextKey = update.apiKey.trim();
+      if (nextKey !== this.apiKey) {
+        this.apiKey = nextKey;
+        credentialsOrModeChanged = true;
+      }
     }
     if (update.bearerToken !== undefined) {
-      this.bearerToken = update.bearerToken.trim() || undefined;
+      const nextToken = update.bearerToken.trim() || undefined;
+      if (nextToken !== this.bearerToken) {
+        this.bearerToken = nextToken;
+        credentialsOrModeChanged = true;
+      }
     }
     if (typeof update.enabled === 'boolean') {
-      this.enabled = update.enabled;
+      if (update.enabled !== this.enabled) {
+        this.enabled = update.enabled;
+        credentialsOrModeChanged = true;
+      }
+    }
+    if (credentialsOrModeChanged) {
+      this.circuitBreaker.reset();
+      this.searchCache.clear();
     }
     if (!this.enabled) {
       this.setStatus('DISABLED');
@@ -163,6 +255,10 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
     this.downloadCache.clear();
   }
 
+  public clearSearchCache(): void {
+    this.searchCache.clear();
+  }
+
   private buildHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
       'Api-Key': this.apiKey,
@@ -176,23 +272,24 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
     return headers;
   }
 
-  private async fetchWithTimeoutAndRetry(url: string, init: RequestInit): Promise<Response> {
+  private async fetchWithTimeoutAndRetry(
+    url: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     let lastResponse: Response | null = null;
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-      try {
-        const res = await this.fetchFn(url, { ...init, signal: controller.signal });
-        lastResponse = res;
-        // Only retry on transient 5xx server errors; never retry 401/403/429/4xx
-        if (res.status >= 500 && res.status <= 599 && attempt < this.maxRetries) {
-          await sleep(this.retryDelayMs * (attempt + 1));
-          continue;
-        }
-        return res;
-      } finally {
-        clearTimeout(timer);
+      const res = await fetchWithTimeout(this.fetchFn, url, init, {
+        timeoutMs: this.timeoutMs,
+        ...(signal !== undefined ? { signal } : {}),
+      });
+      lastResponse = res;
+      // Only retry on transient 5xx server errors; never retry 401/403/429/4xx
+      if (res.status >= 500 && res.status <= 599 && attempt < this.maxRetries) {
+        await sleep(this.retryDelayMs * (attempt + 1));
+        continue;
       }
+      return res;
     }
     return lastResponse as Response;
   }
@@ -205,31 +302,17 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
   }
 
   private getCachedDownload(fileId: number): RawSubtitleAsset | null {
-    const entry = this.downloadCache.get(fileId);
-    if (!entry) return null;
-    if (this.now() >= entry.expiresAt) {
-      this.downloadCache.delete(fileId);
-      return null;
-    }
-    return entry.asset;
+    return this.downloadCache.get(String(fileId)) ?? null;
   }
 
   private putCachedDownload(fileId: number, asset: RawSubtitleAsset): void {
-    if (this.downloadCache.size >= this.maxCachedDownloads) {
-      const oldestKey = this.downloadCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.downloadCache.delete(oldestKey);
-      }
-    }
-    this.downloadCache.set(fileId, {
-      asset,
-      expiresAt: this.now() + this.downloadCacheTtlMs,
-    });
+    this.downloadCache.set(String(fileId), asset);
   }
 
   public async discover(
     identity: StremioContentIdentity,
     language: string,
+    signal?: AbortSignal,
   ): Promise<readonly SubtitleDiscoveryCandidate[]> {
     if (!this.enabled) {
       this.setStatus('DISABLED');
@@ -252,64 +335,110 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
       return [];
     }
 
-    const numericImdb = identity.imdbId.replace(/^tt/i, '');
-    const params = new URLSearchParams();
-    if (identity.season !== undefined && identity.episode !== undefined) {
-      params.set('parent_imdb_id', numericImdb);
-      params.set('season_number', String(identity.season));
-      params.set('episode_number', String(identity.episode));
-    } else {
-      params.set('imdb_id', numericImdb);
+    const cbState = this.circuitBreaker.getState();
+    if (cbState.open) {
+      if (cbState.reason === 'auth') {
+        this.setStatus('AUTH_ERROR');
+      } else {
+        this.setStatus('RATE_LIMITED', Math.max(1, Math.ceil(cbState.retryAfterMs / 1000)));
+      }
+      return [];
     }
-    params.set('languages', osLang);
-    params.set('order_by', 'download_count');
-    params.set('order_direction', 'desc');
-    if (identity.videoHash) {
-      params.set('moviehash', identity.videoHash);
+
+    const numericImdb = identity.imdbId.replace(/^tt/i, '');
+    const queryEntries: Array<[string, string]> = [
+      ['languages', osLang],
+      ['order_by', 'download_count'],
+      ['order_direction', 'desc'],
+    ];
+    if (identity.season !== undefined && identity.episode !== undefined) {
+      queryEntries.push(['parent_imdb_id', numericImdb]);
+      queryEntries.push(['season_number', String(identity.season)]);
+      queryEntries.push(['episode_number', String(identity.episode)]);
+    } else {
+      queryEntries.push(['imdb_id', numericImdb]);
+    }
+    const cleanHash =
+      identity.videoHash && VALID_MOVIEHASH_RE.test(identity.videoHash.trim())
+        ? identity.videoHash.trim().toLowerCase()
+        : undefined;
+    if (cleanHash) {
+      queryEntries.push(['moviehash', cleanHash]);
+    }
+
+    const sortedQuery = buildSortedQueryString(queryEntries);
+    // Deterministic key without credentials or secrets
+    const searchKey = `${this.name}:${sortedQuery}:${identity.filename ?? ''}`;
+
+    const cached = this.searchCache.get(searchKey);
+    if (cached !== undefined) {
+      this.setStatus('ok');
+      return cached;
     }
 
     try {
-      const searchRes = await this.fetchWithTimeoutAndRetry(
-        `${this.baseUrl}/subtitles?${params.toString()}`,
-        { method: 'GET', headers: this.buildHeaders() },
+      return await this.searchSingleflight.run(
+        searchKey,
+        async () => {
+          try {
+            const searchRes = await this.fetchWithTimeoutAndRetry(
+              `${this.baseUrl}/subtitles?${sortedQuery}`,
+              { method: 'GET', headers: this.buildHeaders() },
+            );
+
+            if (searchRes.status === 401 || searchRes.status === 403) {
+              this.circuitBreaker.recordAuthFailure();
+              this.setStatus('AUTH_ERROR');
+              return [];
+            }
+            if (searchRes.status === 429) {
+              const rawRetry = searchRes.headers.get('retry-after');
+              this.circuitBreaker.recordRateLimit(rawRetry);
+              const retryAfter = Number(rawRetry ?? 0);
+              this.setStatus(
+                'RATE_LIMITED',
+                Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
+              );
+              return [];
+            }
+            if (!searchRes.ok) {
+              this.setStatus('UPSTREAM_ERROR');
+              return [];
+            }
+
+            let searchJson: unknown;
+            try {
+              searchJson = await searchRes.json();
+            } catch {
+              this.setStatus('MALFORMED_RESPONSE');
+              return [];
+            }
+
+            const candidates = this.extractCandidates(searchJson, identity, langDesc.bcp47);
+            if (candidates.length === 0) {
+              this.setStatus('NOT_FOUND');
+              return [];
+            }
+
+            this.searchCache.set(searchKey, candidates);
+            this.setStatus('ok');
+            return candidates;
+          } catch (err) {
+            if (err instanceof HttpTimeoutError) {
+              this.setStatus('TIMEOUT');
+              return [];
+            }
+            if (err instanceof HttpCancelledError) {
+              return [];
+            }
+            this.setStatus('UPSTREAM_ERROR');
+            return [];
+          }
+        },
+        signal,
       );
-
-      if (searchRes.status === 401 || searchRes.status === 403) {
-        this.setStatus('AUTH_ERROR');
-        return [];
-      }
-      if (searchRes.status === 429) {
-        const retryAfter = Number(searchRes.headers.get('retry-after') ?? 0);
-        this.setStatus(
-          'RATE_LIMITED',
-          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
-        );
-        return [];
-      }
-      if (!searchRes.ok) {
-        this.setStatus('UPSTREAM_ERROR');
-        return [];
-      }
-
-      let searchJson: unknown;
-      try {
-        searchJson = await searchRes.json();
-      } catch {
-        this.setStatus('MALFORMED_RESPONSE');
-        return [];
-      }
-
-      const candidates = this.extractCandidates(searchJson, identity, langDesc.bcp47);
-      if (candidates.length === 0) {
-        this.setStatus('NOT_FOUND');
-        return [];
-      }
-
-      this.setStatus('ok');
-      return candidates;
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        this.setStatus('TIMEOUT');
+      if (err instanceof HttpCancelledError) {
         return [];
       }
       this.setStatus('UPSTREAM_ERROR');
@@ -401,6 +530,9 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
           ...(downloadCount !== undefined ? { downloadCount } : {}),
           releaseScore,
           moviehashMatch: isHashMatch,
+          ...(typeof (attrs as { hearing_impaired?: unknown }).hearing_impaired === 'boolean'
+            ? { hearingImpaired: (attrs as { hearing_impaired: boolean }).hearing_impaired }
+            : {}),
         },
         loadAsset: () => this.downloadAuthorizedAsset(fileId, normalizedLanguage, fileName),
       });
@@ -412,7 +544,7 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
   private async downloadAuthorizedAsset(
     fileId: number,
     normalizedLanguage: string,
-    fileName?: string,
+    _fileName?: string,
   ): Promise<RawSubtitleAsset | null> {
     const cached = this.getCachedDownload(fileId);
     if (cached) {
@@ -420,82 +552,128 @@ export class OpenSubtitlesDiscoveryProvider implements SubtitleDiscoveryProvider
       return cached;
     }
 
-    try {
-      const downloadRes = await this.fetchWithTimeoutAndRetry(`${this.baseUrl}/download`, {
-        method: 'POST',
-        headers: this.buildHeaders(),
-        body: JSON.stringify({ file_id: fileId }),
-      });
-
-      if (downloadRes.status === 401 || downloadRes.status === 403) {
+    const cbState = this.circuitBreaker.getState();
+    if (cbState.open) {
+      if (cbState.reason === 'auth') {
         this.setStatus('AUTH_ERROR');
-        return null;
+      } else {
+        this.setStatus('RATE_LIMITED', Math.max(1, Math.ceil(cbState.retryAfterMs / 1000)));
       }
-      if (downloadRes.status === 429) {
-        const retryAfter = Number(downloadRes.headers.get('retry-after') ?? 0);
-        this.setStatus(
-          'RATE_LIMITED',
-          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
-        );
-        return null;
-      }
-      if (!downloadRes.ok) {
-        this.setStatus('UPSTREAM_ERROR');
-        return null;
-      }
-
-      let downloadJson: unknown;
-      try {
-        downloadJson = await downloadRes.json();
-      } catch {
-        this.setStatus('MALFORMED_RESPONSE');
-        return null;
-      }
-
-      const link =
-        downloadJson &&
-        typeof downloadJson === 'object' &&
-        'link' in downloadJson &&
-        typeof (downloadJson as { link?: unknown }).link === 'string'
-          ? (downloadJson as { link: string }).link
-          : null;
-
-      if (!link || !/^https:\/\//i.test(link)) {
-        this.setStatus('MALFORMED_RESPONSE');
-        return null;
-      }
-
-      const fileRes = await this.fetchWithTimeoutAndRetry(link, {
-        method: 'GET',
-        headers: { 'User-Agent': this.userAgent },
-      });
-      if (!fileRes.ok) {
-        this.setStatus('UPSTREAM_ERROR');
-        return null;
-      }
-
-      const content = await fileRes.text();
-      if (Buffer.byteLength(content, 'utf-8') > this.maxSubtitleBytes) {
-        this.setStatus('TOO_LARGE');
-        return null;
-      }
-
-      const asset: RawSubtitleAsset = {
-        sourceId: `opensubtitles-${fileId}`,
-        language: normalizedLanguage,
-        format: detectSubtitleFormat(content, fileName),
-        content,
-      };
-      this.putCachedDownload(fileId, asset);
-      this.setStatus('ok');
-      return asset;
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        this.setStatus('TIMEOUT');
-        return null;
-      }
-      this.setStatus('UPSTREAM_ERROR');
       return null;
     }
+
+    return this.downloadSingleflight.run(`${this.name}:dl:${fileId}`, async () => {
+      try {
+        const downloadRes = await this.fetchWithTimeoutAndRetry(`${this.baseUrl}/download`, {
+          method: 'POST',
+          headers: this.buildHeaders(),
+          body: JSON.stringify({ file_id: fileId }),
+        });
+
+        if (downloadRes.status === 401 || downloadRes.status === 403) {
+          this.circuitBreaker.recordAuthFailure();
+          this.setStatus('AUTH_ERROR');
+          return null;
+        }
+        if (downloadRes.status === 429) {
+          const rawRetry = downloadRes.headers.get('retry-after');
+          this.circuitBreaker.recordRateLimit(rawRetry);
+          const retryAfter = Number(rawRetry ?? 0);
+          this.setStatus(
+            'RATE_LIMITED',
+            Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
+          );
+          return null;
+        }
+        if (!downloadRes.ok) {
+          this.setStatus('UPSTREAM_ERROR');
+          return null;
+        }
+
+        let downloadJson: unknown;
+        try {
+          downloadJson = await downloadRes.json();
+        } catch {
+          this.setStatus('MALFORMED_RESPONSE');
+          return null;
+        }
+
+        const link =
+          downloadJson &&
+          typeof downloadJson === 'object' &&
+          'link' in downloadJson &&
+          typeof (downloadJson as { link?: unknown }).link === 'string'
+            ? (downloadJson as { link: string }).link
+            : null;
+
+        if (!link || !/^https:\/\//i.test(link)) {
+          this.setStatus('MALFORMED_RESPONSE');
+          return null;
+        }
+
+        if (this.deadUrlCache.isDead(link)) {
+          this.setStatus('NOT_FOUND');
+          return null;
+        }
+
+        const fileRes = await fetchWithStrictAllowlist(
+          this.fetchFn,
+          link,
+          {
+            method: 'GET',
+            headers: { 'User-Agent': this.userAgent },
+          },
+          {
+            timeoutMs: this.timeoutMs,
+            allowedHosts: this.allowedDownloadHosts,
+            sensitiveHeaders: ['authorization', 'api-key', 'x-api-key', 'cookie'],
+          },
+        );
+        if (!fileRes.ok) {
+          if (this.deadUrlCache.isDeadStatus(fileRes.status)) {
+            this.deadUrlCache.markDead(link, fileRes.status);
+            this.setStatus('NOT_FOUND');
+            return null;
+          }
+          this.setStatus('UPSTREAM_ERROR');
+          return null;
+        }
+
+        const decoded = await readDecodedSubtitleResponse(fileRes, {
+          maxBytes: this.maxSubtitleBytes,
+        });
+        const content = decoded.text;
+        const detectedFormat = detectValidatedSubtitleFormat(content);
+        if (!detectedFormat) {
+          this.setStatus('MALFORMED_RESPONSE');
+          return null;
+        }
+
+        const asset: RawSubtitleAsset = {
+          sourceId: `opensubtitles-${fileId}`,
+          language: normalizedLanguage,
+          format: detectedFormat,
+          content,
+        };
+        this.putCachedDownload(fileId, asset);
+        this.setStatus('ok');
+        return asset;
+      } catch (err) {
+        if (err instanceof UnsafeUrlError) {
+          this.setStatus('UNSAFE_URL');
+          return null;
+        }
+        if (err instanceof PayloadTooLargeError) {
+          this.setStatus('TOO_LARGE');
+          return null;
+        }
+        if (err instanceof HttpTimeoutError) {
+          this.setStatus('TIMEOUT');
+          return null;
+        }
+        this.setStatus('UPSTREAM_ERROR');
+        return null;
+      }
+    });
   }
 }

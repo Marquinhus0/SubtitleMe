@@ -1,6 +1,27 @@
 import type { SubtitleFormat } from '@subtitleme/shared-types';
+import { detectSubtitleFormat, parseSubtitle } from '@subtitleme/subtitle-parser';
 import { findLanguageDescriptor, getAcceptedStremioCodes } from '../config/addon-config';
 import { MAX_SOURCE_SUBTITLE_BYTES } from '../delivery/subtitle-file-service';
+import {
+  HttpCancelledError,
+  fetchWithTimeout,
+  readDecodedSubtitleResponse,
+} from '../network/http-client';
+import {
+  BoundedByteTtlCache,
+  BoundedTtlCache,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_BYTES,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_ENTRY_BYTES,
+  DeadUrlCache,
+  ProviderCircuitBreaker,
+  SingleflightGroup,
+  type BoundedByteTtlCacheStats,
+  type CircuitBreakerState,
+} from '../network/resilience';
+import {
+  extractAllowedHttpsHost,
+  fetchWithStrictAllowlist,
+} from '../network/url-security';
 import type { RawSubtitleAsset } from '../sources/subtitle-source.interface';
 import type { StremioContentIdentity } from './content-identifier';
 import type {
@@ -16,6 +37,13 @@ export interface SubtitleSyncProviderOptions {
   timeoutMs?: number;
   downloadCacheTtlMs?: number;
   maxCachedDownloads?: number;
+  maxCachedDownloadBytes?: number;
+  maxCachedEntryBytes?: number;
+  searchCacheTtlMs?: number;
+  maxCachedSearches?: number;
+  deadUrlCacheTtlMs?: number;
+  authCooldownMs?: number;
+  rateLimitCooldownMs?: number;
   maxSubtitleBytes?: number;
   fetchFn?: typeof fetch;
   nowProvider?: () => number;
@@ -49,14 +77,12 @@ function normalizeAddonBaseUrl(rawUrl: string): string | null {
   }
 }
 
-function detectSubtitleFormat(content: string, url?: string): SubtitleFormat {
-  if (/^\uFEFF?WEBVTT(?:[ \t].*)?(?:\r?\n|$)/.test(content.trimStart())) {
-    return 'vtt';
-  }
-  if (url && /\.vtt(?:$|\?)/i.test(url)) {
-    return 'vtt';
-  }
-  return 'srt';
+function detectValidatedSubtitleFormat(content: string): SubtitleFormat | null {
+  const detected = detectSubtitleFormat(content);
+  if (!detected) return null;
+  const parsed = parseSubtitle(content, detected);
+  if (parsed.status === 'error' || parsed.cues.length === 0) return null;
+  return detected;
 }
 
 function formatStremioIdForPath(canonicalId: string): string {
@@ -106,23 +132,58 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
   private addonBaseUrl: string | null;
   private rawManifestUrl: string | null;
   private readonly timeoutMs: number;
-  private readonly downloadCacheTtlMs: number;
-  private readonly maxCachedDownloads: number;
   private readonly maxSubtitleBytes: number;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
-  private readonly cache = new Map<string, { asset: RawSubtitleAsset; expiresAt: number }>();
+  private readonly cache: BoundedByteTtlCache<RawSubtitleAsset>;
+  private readonly searchCache: BoundedTtlCache<readonly SubtitleDiscoveryCandidate[]>;
+  private readonly searchSingleflight = new SingleflightGroup<readonly SubtitleDiscoveryCandidate[]>();
+  private readonly downloadSingleflight = new SingleflightGroup<RawSubtitleAsset | null>();
+  private readonly deadUrlCache: DeadUrlCache;
+  private readonly circuitBreaker: ProviderCircuitBreaker;
 
   public constructor(options: SubtitleSyncProviderOptions = {}) {
     this.enabled = options.enabled === true;
     this.addonBaseUrl = options.manifestUrl ? normalizeAddonBaseUrl(options.manifestUrl) : null;
     this.rawManifestUrl = this.addonBaseUrl ? `${this.addonBaseUrl}/manifest.json` : null;
     this.timeoutMs = options.timeoutMs ?? 12_000;
-    this.downloadCacheTtlMs = options.downloadCacheTtlMs ?? 15 * 60 * 1000;
-    this.maxCachedDownloads = options.maxCachedDownloads ?? 100;
     this.maxSubtitleBytes = options.maxSubtitleBytes ?? MAX_SOURCE_SUBTITLE_BYTES;
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.nowProvider ?? (() => Date.now());
+
+    this.cache = new BoundedByteTtlCache<RawSubtitleAsset>({
+      ttlMs: options.downloadCacheTtlMs ?? 15 * 60 * 1000,
+      maxEntries: options.maxCachedDownloads ?? 100,
+      maxTotalBytes: options.maxCachedDownloadBytes ?? DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_BYTES,
+      maxEntryBytes: options.maxCachedEntryBytes ?? DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_ENTRY_BYTES,
+      nowProvider: this.now,
+    });
+    this.searchCache = new BoundedTtlCache<readonly SubtitleDiscoveryCandidate[]>({
+      ttlMs: options.searchCacheTtlMs ?? 5 * 60 * 1000,
+      maxEntries: options.maxCachedSearches ?? 200,
+      nowProvider: this.now,
+    });
+    this.deadUrlCache = new DeadUrlCache({
+      ttlMs: options.deadUrlCacheTtlMs ?? 15 * 60 * 1000,
+      deadStatuses: [404, 410],
+      nowProvider: this.now,
+    });
+    this.circuitBreaker = new ProviderCircuitBreaker({
+      ...(options.authCooldownMs !== undefined ? { authCooldownMs: options.authCooldownMs } : {}),
+      ...(options.rateLimitCooldownMs !== undefined
+        ? { defaultRateLimitCooldownMs: options.rateLimitCooldownMs }
+        : {}),
+      nowProvider: this.now,
+    });
+  }
+
+  public getDownloadCacheStats(): BoundedByteTtlCacheStats {
+    return this.cache.getStats();
+  }
+
+  private getAllowedDownloadHosts(): ReadonlySet<string> {
+    const host = this.addonBaseUrl ? extractAllowedHttpsHost(this.addonBaseUrl) : null;
+    return host ? new Set([host]) : new Set<string>();
   }
 
   public isEnabled(): boolean {
@@ -138,9 +199,19 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
     return this.rawManifestUrl;
   }
 
+  public getCircuitBreakerState(): CircuitBreakerState {
+    return this.circuitBreaker.getState();
+  }
+
+  public clearSearchCache(): void {
+    this.searchCache.clear();
+  }
+
   public configure(update: { enabled?: boolean; manifestUrl?: string }): { validUrl: boolean } {
+    let changed = false;
     if (typeof update.manifestUrl === 'string') {
       if (update.manifestUrl.trim() === '') {
+        if (this.addonBaseUrl !== null) changed = true;
         this.addonBaseUrl = null;
         this.rawManifestUrl = null;
       } else {
@@ -148,12 +219,18 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
         if (!normalized) {
           return { validUrl: false };
         }
+        if (normalized !== this.addonBaseUrl) changed = true;
         this.addonBaseUrl = normalized;
         this.rawManifestUrl = `${normalized}/manifest.json`;
       }
     }
     if (typeof update.enabled === 'boolean') {
+      if (update.enabled !== this.enabled) changed = true;
       this.enabled = update.enabled;
+    }
+    if (changed) {
+      this.circuitBreaker.reset();
+      this.searchCache.clear();
     }
     return { validUrl: true };
   }
@@ -161,7 +238,12 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
   public async probeManifest(): Promise<{ ok: boolean; addonName?: string; version?: string }> {
     if (!this.addonBaseUrl) return { ok: false };
     try {
-      const res = await this.fetchWithTimeout(`${this.addonBaseUrl}/manifest.json`);
+      const res = await fetchWithTimeout(
+        this.fetchFn,
+        `${this.addonBaseUrl}/manifest.json`,
+        { method: 'GET' },
+        { timeoutMs: this.timeoutMs },
+      );
       if (!res.ok) return { ok: false };
       const json = (await res.json()) as { name?: unknown; version?: unknown };
       return {
@@ -174,19 +256,22 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
     }
   }
 
-  private async fetchWithTimeout(url: string): Promise<Response> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
-      return await this.fetchFn(url, { method: 'GET', signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   private async queryEndpoint(url: string): Promise<ExternalAddonSubEntry[]> {
     try {
-      const res = await this.fetchWithTimeout(url);
+      const res = await fetchWithTimeout(
+        this.fetchFn,
+        url,
+        { method: 'GET' },
+        { timeoutMs: this.timeoutMs },
+      );
+      if (res.status === 401 || res.status === 403) {
+        this.circuitBreaker.recordAuthFailure();
+        return [];
+      }
+      if (res.status === 429) {
+        this.circuitBreaker.recordRateLimit(res.headers?.get?.('retry-after'));
+        return [];
+      }
       if (!res.ok) return [];
       const json = (await res.json()) as { subtitles?: unknown };
       if (!Array.isArray(json.subtitles)) return [];
@@ -201,6 +286,7 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
   public async discover(
     identity: StremioContentIdentity,
     language: string,
+    signal?: AbortSignal,
   ): Promise<readonly SubtitleDiscoveryCandidate[]> {
     if (!this.isEnabled() || !this.addonBaseUrl) {
       return [];
@@ -210,6 +296,27 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
     if (!langDesc) {
       return [];
     }
+
+    if (this.circuitBreaker.isOpen()) {
+      return [];
+    }
+
+    // Never include personalized manifest URL/token in cache key; cache is cleared on configure()
+    const searchKey = [
+      this.name,
+      identity.mediaType,
+      identity.canonicalId,
+      langDesc.bcp47.toLowerCase(),
+      identity.videoHash ?? '',
+      identity.videoSize !== undefined ? String(identity.videoSize) : '',
+      identity.filename ?? '',
+    ].join('|');
+
+    const cached = this.searchCache.get(searchKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
     const acceptedCodes = [
       ...getAcceptedStremioCodes(langDesc),
       langDesc.label.toLowerCase(),
@@ -221,81 +328,100 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
     if (identity.videoSize !== undefined) extraParts.push(`videoSize=${String(identity.videoSize)}`);
     if (identity.filename) extraParts.push(`filename=${encodeURIComponent(identity.filename)}`);
 
+    const baseUrl = this.addonBaseUrl;
     const urlsToTry: Array<{ url: string; hashMatched: boolean }> = [];
     if (extraParts.length > 0) {
       urlsToTry.push({
-        url: `${this.addonBaseUrl}/subtitles/${identity.mediaType}/${pathId}/${extraParts.join('&')}.json`,
+        url: `${baseUrl}/subtitles/${identity.mediaType}/${pathId}/${extraParts.join('&')}.json`,
         hashMatched: true,
       });
     }
     urlsToTry.push({
-      url: `${this.addonBaseUrl}/subtitles/${identity.mediaType}/${pathId}.json`,
+      url: `${baseUrl}/subtitles/${identity.mediaType}/${pathId}.json`,
       hashMatched: false,
     });
 
-    for (const attempt of urlsToTry) {
-      const entries = await this.queryEndpoint(attempt.url);
-      const matched: Array<{
-        entry: ExternalAddonSubEntry;
-        langRank: number;
-        releaseScore: number;
-        isSynced: boolean;
-        releaseHint: string | undefined;
-      }> = [];
+    try {
+      return await this.searchSingleflight.run(
+        searchKey,
+        async () => {
+          for (const attempt of urlsToTry) {
+            if (this.circuitBreaker.isOpen()) break;
+            const entries = await this.queryEndpoint(attempt.url);
+            const matched: Array<{
+              entry: ExternalAddonSubEntry;
+              langRank: number;
+              releaseScore: number;
+              isSynced: boolean;
+              releaseHint: string | undefined;
+            }> = [];
 
-      for (const entry of entries) {
-        if (typeof entry.url !== 'string' || !/^https?:\/\//i.test(entry.url)) continue;
-        const rawLang = (entry.lang ?? '').trim().toLowerCase();
-        const langRank = acceptedCodes.indexOf(rawLang);
-        if (langRank === -1) continue;
+            for (const entry of entries) {
+              if (typeof entry.url !== 'string' || !/^https?:\/\//i.test(entry.url)) continue;
+              const rawLang = (entry.lang ?? '').trim().toLowerCase();
+              const langRank = acceptedCodes.indexOf(rawLang);
+              if (langRank === -1) continue;
 
-        const { isSynced, releaseHint } = parseSubtitleSyncLabel(entry);
-        // Skip Subtitle Sync's unsynced/warning entries ("⚠️ Não sincronizada") which inject a 60s
-        // diagnostic banner; clean OpenSubtitles v3/v1 + our Auto-Sync engine handle fallback cleanly!
-        if (!isSynced) continue;
+              const { isSynced, releaseHint } = parseSubtitleSyncLabel(entry);
+              // Skip Subtitle Sync's unsynced/warning entries ("⚠️ Não sincronizada") which inject a 60s
+              // diagnostic banner; clean OpenSubtitles v3/v1 + our Auto-Sync engine handle fallback cleanly!
+              if (!isSynced) continue;
 
-        const releaseScore = computeReleaseSimilarity(identity.filename, releaseHint);
-        matched.push({ entry, langRank, releaseScore, isSynced, releaseHint });
+              const releaseScore = computeReleaseSimilarity(identity.filename, releaseHint);
+              matched.push({ entry, langRank, releaseScore, isSynced, releaseHint });
+            }
+
+            if (matched.length > 0) {
+              matched.sort(
+                (a, b) =>
+                  Number(b.isSynced) - Number(a.isSynced) ||
+                  a.langRank - b.langRank ||
+                  b.releaseScore - a.releaseScore,
+              );
+              const candidates = matched
+                .slice(0, 6)
+                .map(({ entry, releaseScore, isSynced, releaseHint }, idx) => {
+                  const subId = String(entry.id ?? idx).slice(0, 64);
+                  const downloadUrl = entry.url as string;
+                  return {
+                    candidateId: `subsync:${idx}`,
+                    providerName: this.name,
+                    origin: 'external' as const,
+                    language: langDesc.bcp47,
+                    format: 'srt' as const,
+                    contentId: identity.canonicalId,
+                    mediaType: identity.mediaType,
+                    ...(identity.season !== undefined ? { season: identity.season } : {}),
+                    ...(identity.episode !== undefined ? { episode: identity.episode } : {}),
+                    confidence: (isSynced ? 'exact' : 'high') as 'exact' | 'high',
+                    matchReason: isSynced
+                      ? 'Frame-synchronized track from Subtitle Sync addon.'
+                      : 'Release candidate from Subtitle Sync addon.',
+                    metadata: {
+                      ...(entry.subtitleFileName ? { filename: entry.subtitleFileName } : {}),
+                      ...(releaseHint ? { releaseName: releaseHint } : {}),
+                      releaseScore,
+                      moviehashMatch: attempt.hashMatched && isSynced,
+                      syncedByAddon: isSynced,
+                    },
+                    loadAsset: () => this.downloadTrack(subId, downloadUrl, langDesc.bcp47),
+                  };
+                });
+              this.searchCache.set(searchKey, candidates);
+              return candidates;
+            }
+          }
+
+          return [];
+        },
+        signal,
+      );
+    } catch (err) {
+      if (err instanceof HttpCancelledError) {
+        return [];
       }
-
-      if (matched.length > 0) {
-        matched.sort(
-          (a, b) =>
-            Number(b.isSynced) - Number(a.isSynced) ||
-            a.langRank - b.langRank ||
-            b.releaseScore - a.releaseScore,
-        );
-        return matched.slice(0, 6).map(({ entry, releaseScore, isSynced, releaseHint }, idx) => {
-          const subId = String(entry.id ?? idx).slice(0, 64);
-          const downloadUrl = entry.url as string;
-          return {
-            candidateId: `subsync:${idx}`,
-            providerName: this.name,
-            origin: 'external',
-            language: langDesc.bcp47,
-            format: 'srt',
-            contentId: identity.canonicalId,
-            mediaType: identity.mediaType,
-            ...(identity.season !== undefined ? { season: identity.season } : {}),
-            ...(identity.episode !== undefined ? { episode: identity.episode } : {}),
-            confidence: isSynced ? 'exact' : 'high',
-            matchReason: isSynced
-              ? 'Frame-synchronized track from Subtitle Sync addon.'
-              : 'Release candidate from Subtitle Sync addon.',
-            metadata: {
-              ...(entry.subtitleFileName ? { filename: entry.subtitleFileName } : {}),
-              ...(releaseHint ? { releaseName: releaseHint } : {}),
-              releaseScore,
-              moviehashMatch: attempt.hashMatched && isSynced,
-              syncedByAddon: isSynced,
-            },
-            loadAsset: () => this.downloadTrack(subId, downloadUrl, langDesc.bcp47),
-          };
-        });
-      }
+      return [];
     }
-
-    return [];
   }
 
   private async downloadTrack(
@@ -305,36 +431,73 @@ export class SubtitleSyncAddonProvider implements SubtitleDiscoveryProvider {
   ): Promise<RawSubtitleAsset | null> {
     const key = `${normalizedLanguage}:${url}`;
     const cached = this.cache.get(key);
-    if (cached && this.now() < cached.expiresAt) {
-      return cached.asset;
+    if (cached) {
+      return cached;
     }
 
-    try {
-      const res = await this.fetchWithTimeout(url);
-      if (!res.ok) return null;
-      const rawContent = await res.text();
-      if (!rawContent.trim() || Buffer.byteLength(rawContent, 'utf-8') > this.maxSubtitleBytes) {
-        return null;
-      }
-      // Reject diagnostic-only payloads from Subtitle Sync when stream metadata was missing
-      if (rawContent.includes('subtitlesync.stream/discord') && rawContent.length < 1500) {
-        return null;
-      }
-      const content = rawContent;
-      const asset: RawSubtitleAsset = {
-        sourceId: `subsync-${Buffer.from(subId).toString('hex').slice(0, 24)}`,
-        language: normalizedLanguage,
-        format: detectSubtitleFormat(content, url),
-        content,
-      };
-      if (this.cache.size >= this.maxCachedDownloads) {
-        const oldest = this.cache.keys().next().value;
-        if (oldest !== undefined) this.cache.delete(oldest);
-      }
-      this.cache.set(key, { asset, expiresAt: this.now() + this.downloadCacheTtlMs });
-      return asset;
-    } catch {
+    if (this.deadUrlCache.isDead(url)) {
       return null;
     }
+
+    if (this.circuitBreaker.isOpen()) {
+      return null;
+    }
+
+    return this.downloadSingleflight.run(`${this.name}:dl:${key}`, async () => {
+      try {
+        const res = await fetchWithStrictAllowlist(
+          this.fetchFn,
+          url,
+          { method: 'GET' },
+          {
+            timeoutMs: this.timeoutMs,
+            allowedHosts: this.getAllowedDownloadHosts(),
+            sensitiveHeaders: ['authorization', 'api-key', 'x-api-key', 'cookie'],
+          },
+        );
+        if (res.status === 401 || res.status === 403) {
+          this.circuitBreaker.recordAuthFailure();
+          return null;
+        }
+        if (res.status === 429) {
+          this.circuitBreaker.recordRateLimit(res.headers?.get?.('retry-after'));
+          return null;
+        }
+        if (!res.ok) {
+          if (this.deadUrlCache.isDeadStatus(res.status)) {
+            this.deadUrlCache.markDead(url, res.status);
+          }
+          return null;
+        }
+
+        const decoded = await readDecodedSubtitleResponse(res, {
+          maxBytes: this.maxSubtitleBytes,
+        });
+        const rawContent = decoded.text;
+        if (!rawContent.trim()) {
+          return null;
+        }
+        // Reject diagnostic-only payloads from Subtitle Sync when stream metadata was missing
+        if (rawContent.includes('subtitlesync.stream/discord') && rawContent.length < 1500) {
+          return null;
+        }
+
+        const detectedFormat = detectValidatedSubtitleFormat(rawContent);
+        if (!detectedFormat) {
+          return null;
+        }
+
+        const asset: RawSubtitleAsset = {
+          sourceId: `subsync-${Buffer.from(subId).toString('hex').slice(0, 24)}`,
+          language: normalizedLanguage,
+          format: detectedFormat,
+          content: rawContent,
+        };
+        this.cache.set(key, asset);
+        return asset;
+      } catch {
+        return null;
+      }
+    });
   }
 }

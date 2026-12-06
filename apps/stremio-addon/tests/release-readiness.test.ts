@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   existsSync,
   mkdtempSync,
@@ -133,7 +133,8 @@ describe('Sprint 12 — Release Readiness, Crash Recovery, Symlink Defense & Lau
       'utf-8',
     );
 
-    const p = new CompanionPersistence({ enabled: true, dataDir });
+    const keyVault = new InMemoryKeyVault();
+    const p = new CompanionPersistence({ enabled: true, dataDir, keyVault });
     const recovery = p.loadAll();
     expect(recovery.records).toEqual([]);
     expect(recovery.corruptedSkippedCount).toBe(1);
@@ -178,13 +179,27 @@ describe('Sprint 12 — Release Readiness, Crash Recovery, Symlink Defense & Lau
     const port = await getFreeLoopbackPort();
     const dataDir = createTempDir('subtitleme-s12-linux-');
     const launcherPath = resolve(process.cwd(), 'apps/stremio-addon/bin/start-companion.sh');
+    const distEntry = resolve(process.cwd(), 'apps/stremio-addon/dist/index.mjs');
     expect(existsSync(launcherPath)).toBe(true);
 
+    // Ensure the addon bundle is built prior to launching so the 8s readiness check
+    // tests real script startup rather than cold compilation time.
+    if (!existsSync(distEntry)) {
+      execFileSync('pnpm', ['--filter', '@subtitleme/stremio-addon', 'build'], {
+        cwd: process.cwd(),
+        stdio: 'pipe',
+      });
+    }
+    expect(existsSync(distEntry)).toBe(true);
+
+    // Use explicit SUBTITLEME_PERSISTENCE=0 so headless CI environments without an OS
+    // desktop keyring validate the real launcher script reproducibly without weakening
+    // production fail-closed OS Key Vault enforcement.
     const child = spawn('bash', [launcherPath], {
       env: {
         ...process.env,
         PORT: String(port),
-        SUBTITLEME_PERSISTENCE: '1',
+        SUBTITLEME_PERSISTENCE: '0',
         SUBTITLEME_DATA_DIR: dataDir,
       },
       stdio: ['ignore', 'pipe', 'pipe'],

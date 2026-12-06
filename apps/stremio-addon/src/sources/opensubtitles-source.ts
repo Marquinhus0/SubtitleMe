@@ -1,6 +1,19 @@
 import type { SubtitleFormat } from '@subtitleme/shared-types';
+import { detectSubtitleFormat, parseSubtitle } from '@subtitleme/subtitle-parser';
 import { findLanguageDescriptor } from '../config/addon-config';
 import { MAX_SOURCE_SUBTITLE_BYTES } from '../delivery/subtitle-file-service';
+import {
+  HttpTimeoutError,
+  PayloadTooLargeError,
+  buildSortedQueryString,
+  fetchWithTimeout,
+  readDecodedSubtitleResponse,
+} from '../network/http-client';
+import {
+  OPENSUBTITLES_DOWNLOAD_ALLOWED_HOSTS,
+  UnsafeUrlError,
+  fetchWithStrictAllowlist,
+} from '../network/url-security';
 import type {
   RawSubtitleAsset,
   SubtitleSourceProvider,
@@ -35,6 +48,7 @@ export type OpenSubtitlesErrorCode =
   | 'TIMEOUT'
   | 'UPSTREAM_ERROR'
   | 'MALFORMED_RESPONSE'
+  | 'UNSAFE_URL'
   | 'NOT_FOUND'
   | 'TOO_LARGE';
 
@@ -53,14 +67,12 @@ function mapBcp47ToOpenSubtitlesLanguage(bcp47: string): string | null {
   return desc.bcp47.toLowerCase();
 }
 
-function detectFormatFromContentOrName(content: string, fileName?: string): SubtitleFormat {
-  if (/^\uFEFF?WEBVTT(?:[ \t].*)?(?:\r?\n|$)/.test(content.trimStart())) {
-    return 'vtt';
-  }
-  if (fileName && /\.vtt$/i.test(fileName)) {
-    return 'vtt';
-  }
-  return 'srt';
+function detectValidatedSubtitleFormat(content: string): SubtitleFormat | null {
+  const detected = detectSubtitleFormat(content);
+  if (!detected) return null;
+  const parsed = parseSubtitle(content, detected);
+  if (parsed.status === 'error' || parsed.cues.length === 0) return null;
+  return detected;
 }
 
 /**
@@ -115,16 +127,6 @@ export class OpenSubtitlesSourceProvider implements SubtitleSourceProvider {
     return headers;
   }
 
-  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
-      return await this.fetchFn(url, { ...init, signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   public async fetchSubtitle(query: SubtitleSourceQuery): Promise<RawSubtitleAsset | null> {
     if (!this.enabled) {
       this.diagnostics = { lastStatus: 'DISABLED' };
@@ -148,25 +150,29 @@ export class OpenSubtitlesSourceProvider implements SubtitleSourceProvider {
       return null;
     }
 
-    const params = new URLSearchParams();
-    params.set('imdb_id', idMatch[1]);
-    params.set('languages', osLang);
+    const queryEntries: Array<[string, string]> = [
+      ['imdb_id', idMatch[1]],
+      ['languages', osLang],
+    ];
     if (idMatch[2] && idMatch[3]) {
-      params.set('season_number', idMatch[2]);
-      params.set('episode_number', idMatch[3]);
+      queryEntries.push(['season_number', idMatch[2]]);
+      queryEntries.push(['episode_number', idMatch[3]]);
     }
     if (query.videoHash) {
-      params.set('moviehash', query.videoHash);
+      queryEntries.push(['moviehash', query.videoHash]);
     }
+    const sortedQuery = buildSortedQueryString(queryEntries);
 
     try {
       // 1. Search candidate subtitles via official GET /api/v1/subtitles
-      const searchRes = await this.fetchWithTimeout(
-        `${this.baseUrl}/subtitles?${params.toString()}`,
+      const searchRes = await fetchWithTimeout(
+        this.fetchFn,
+        `${this.baseUrl}/subtitles?${sortedQuery}`,
         {
           method: 'GET',
           headers: this.buildHeaders(),
         },
+        { timeoutMs: this.timeoutMs },
       );
 
       if (searchRes.status === 401 || searchRes.status === 403) {
@@ -203,11 +209,16 @@ export class OpenSubtitlesSourceProvider implements SubtitleSourceProvider {
       }
 
       // 2. Request temporary download link via official POST /api/v1/download
-      const downloadRes = await this.fetchWithTimeout(`${this.baseUrl}/download`, {
-        method: 'POST',
-        headers: this.buildHeaders(),
-        body: JSON.stringify({ file_id: fileCandidate.fileId }),
-      });
+      const downloadRes = await fetchWithTimeout(
+        this.fetchFn,
+        `${this.baseUrl}/download`,
+        {
+          method: 'POST',
+          headers: this.buildHeaders(),
+          body: JSON.stringify({ file_id: fileCandidate.fileId }),
+        },
+        { timeoutMs: this.timeoutMs },
+      );
 
       if (downloadRes.status === 401 || downloadRes.status === 403) {
         this.diagnostics = { lastStatus: 'AUTH_ERROR' };
@@ -249,20 +260,33 @@ export class OpenSubtitlesSourceProvider implements SubtitleSourceProvider {
         return null;
       }
 
-      // 3. Fetch raw subtitle bytes from the authorized temporary link
-      const fileRes = await this.fetchWithTimeout(link, {
-        method: 'GET',
-        headers: { 'User-Agent': this.userAgent },
-      });
+      // 3. Fetch raw subtitle bytes from the authorized temporary link with SSRF/redirect protection
+      const fileRes = await fetchWithStrictAllowlist(
+        this.fetchFn,
+        link,
+        {
+          method: 'GET',
+          headers: { 'User-Agent': this.userAgent },
+        },
+        {
+          timeoutMs: this.timeoutMs,
+          allowedHosts: OPENSUBTITLES_DOWNLOAD_ALLOWED_HOSTS,
+          sensitiveHeaders: ['authorization', 'api-key', 'x-api-key', 'cookie'],
+        },
+      );
 
       if (!fileRes.ok) {
         this.diagnostics = { lastStatus: 'UPSTREAM_ERROR' };
         return null;
       }
 
-      const content = await fileRes.text();
-      if (Buffer.byteLength(content, 'utf-8') > this.maxSubtitleBytes) {
-        this.diagnostics = { lastStatus: 'TOO_LARGE' };
+      const decoded = await readDecodedSubtitleResponse(fileRes, {
+        maxBytes: this.maxSubtitleBytes,
+      });
+      const content = decoded.text;
+      const detectedFormat = detectValidatedSubtitleFormat(content);
+      if (!detectedFormat) {
+        this.diagnostics = { lastStatus: 'MALFORMED_RESPONSE' };
         return null;
       }
 
@@ -271,11 +295,19 @@ export class OpenSubtitlesSourceProvider implements SubtitleSourceProvider {
       return {
         sourceId: `opensubtitles-${fileCandidate.fileId}`,
         language: langDesc?.bcp47 ?? query.language,
-        format: detectFormatFromContentOrName(content, fileCandidate.fileName),
+        format: detectedFormat,
         content,
       };
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
+      if (err instanceof UnsafeUrlError) {
+        this.diagnostics = { lastStatus: 'UNSAFE_URL' };
+        return null;
+      }
+      if (err instanceof PayloadTooLargeError) {
+        this.diagnostics = { lastStatus: 'TOO_LARGE' };
+        return null;
+      }
+      if (err instanceof HttpTimeoutError) {
         this.diagnostics = { lastStatus: 'TIMEOUT' };
         return null;
       }

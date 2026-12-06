@@ -1,6 +1,28 @@
 import type { SubtitleFormat } from '@subtitleme/shared-types';
+import { detectSubtitleFormat, parseSubtitle } from '@subtitleme/subtitle-parser';
 import { findLanguageDescriptor, getAcceptedStremioCodes } from '../config/addon-config';
 import { MAX_SOURCE_SUBTITLE_BYTES } from '../delivery/subtitle-file-service';
+import {
+  HttpCancelledError,
+  fetchWithTimeout,
+  readDecodedSubtitleResponse,
+} from '../network/http-client';
+import {
+  BoundedByteTtlCache,
+  BoundedTtlCache,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_BYTES,
+  DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_ENTRY_BYTES,
+  DeadUrlCache,
+  ProviderCircuitBreaker,
+  SingleflightGroup,
+  type BoundedByteTtlCacheStats,
+  type CircuitBreakerState,
+} from '../network/resilience';
+import {
+  STREMIO_OPENSUBTITLES_V3_ALLOWED_HOSTS,
+  extractAllowedHttpsHost,
+  fetchWithStrictAllowlist,
+} from '../network/url-security';
 import type { RawSubtitleAsset } from '../sources/subtitle-source.interface';
 import type { StremioContentIdentity } from './content-identifier';
 import type {
@@ -18,6 +40,13 @@ export interface StremioOpenSubtitlesV3Options {
   timeoutMs?: number;
   downloadCacheTtlMs?: number;
   maxCachedDownloads?: number;
+  maxCachedDownloadBytes?: number;
+  maxCachedEntryBytes?: number;
+  searchCacheTtlMs?: number;
+  maxCachedSearches?: number;
+  deadUrlCacheTtlMs?: number;
+  authCooldownMs?: number;
+  rateLimitCooldownMs?: number;
   maxSubtitleBytes?: number;
   fetchFn?: typeof fetch;
   nowProvider?: () => number;
@@ -27,23 +56,22 @@ interface StremioV3SubtitleEntry {
   id?: string | number;
   url?: string;
   lang?: string;
+  m?: unknown;
   subtitleFileName?: string;
   movieReleaseName?: string;
 }
 
-function detectFormat(content: string, urlOrName?: string): SubtitleFormat {
-  if (/^\uFEFF?WEBVTT(?:[ \t].*)?(?:\r?\n|$)/.test(content.trimStart())) {
-    return 'vtt';
-  }
-  if (urlOrName && /\.vtt(?:$|\?)/i.test(urlOrName)) {
-    return 'vtt';
-  }
-  return 'srt';
+function detectValidatedFormat(content: string): SubtitleFormat | null {
+  const detected = detectSubtitleFormat(content);
+  if (!detected) return null;
+  const parsed = parseSubtitle(content, detected);
+  if (parsed.status === 'error' || parsed.cues.length === 0) return null;
+  return detected;
 }
 
 /**
  * Opt-in Stremio OpenSubtitles v3 Addon Discovery Provider (`https://opensubtitles-v3.strem.io`).
- * Fetches public UTF-8 subtitle tracks for IMDb movies/episodes without requiring an API key,
+ * Fetches public subtitle tracks for IMDb movies/episodes without requiring an API key,
  * enabling immediate DualSubs-style dual-language merging in Stremio Desktop.
  */
 export class StremioOpenSubtitlesV3Provider implements SubtitleDiscoveryProvider {
@@ -52,23 +80,59 @@ export class StremioOpenSubtitlesV3Provider implements SubtitleDiscoveryProvider
 
   private enabled: boolean;
   private readonly baseUrl: string;
+  private readonly allowedDownloadHosts: ReadonlySet<string>;
   private readonly timeoutMs: number;
-  private readonly downloadCacheTtlMs: number;
-  private readonly maxCachedDownloads: number;
   private readonly maxSubtitleBytes: number;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
-  private readonly cache = new Map<string, { asset: RawSubtitleAsset; expiresAt: number }>();
+  private readonly cache: BoundedByteTtlCache<RawSubtitleAsset>;
+  private readonly searchCache: BoundedTtlCache<readonly SubtitleDiscoveryCandidate[]>;
+  private readonly searchSingleflight = new SingleflightGroup<readonly SubtitleDiscoveryCandidate[]>();
+  private readonly downloadSingleflight = new SingleflightGroup<RawSubtitleAsset | null>();
+  private readonly deadUrlCache: DeadUrlCache;
+  private readonly circuitBreaker: ProviderCircuitBreaker;
 
   public constructor(options: StremioOpenSubtitlesV3Options = {}) {
     this.enabled = options.enabled === true;
     this.baseUrl = (options.baseUrl ?? STREMIO_OPENSUBTITLES_V3_BASE_URL).replace(/\/+$/, '');
+    const customHost = extractAllowedHttpsHost(this.baseUrl);
+    const hosts = new Set<string>(STREMIO_OPENSUBTITLES_V3_ALLOWED_HOSTS);
+    if (customHost) hosts.add(customHost);
+    this.allowedDownloadHosts = hosts;
     this.timeoutMs = options.timeoutMs ?? 8000;
-    this.downloadCacheTtlMs = options.downloadCacheTtlMs ?? 15 * 60 * 1000;
-    this.maxCachedDownloads = options.maxCachedDownloads ?? 100;
     this.maxSubtitleBytes = options.maxSubtitleBytes ?? MAX_SOURCE_SUBTITLE_BYTES;
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.nowProvider ?? (() => Date.now());
+
+    this.cache = new BoundedByteTtlCache<RawSubtitleAsset>({
+      ttlMs: options.downloadCacheTtlMs ?? 15 * 60 * 1000,
+      maxEntries: options.maxCachedDownloads ?? 100,
+      maxTotalBytes: options.maxCachedDownloadBytes ?? DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_BYTES,
+      maxEntryBytes: options.maxCachedEntryBytes ?? DEFAULT_PROVIDER_DOWNLOAD_CACHE_MAX_ENTRY_BYTES,
+      nowProvider: this.now,
+    });
+    this.searchCache = new BoundedTtlCache<readonly SubtitleDiscoveryCandidate[]>({
+      ttlMs: options.searchCacheTtlMs ?? 5 * 60 * 1000,
+      maxEntries: options.maxCachedSearches ?? 200,
+      nowProvider: this.now,
+    });
+    // subs5.strem.io (served by opensubtitles-v3.strem.io) returns HTTP 469 for permanently unavailable tracks
+    this.deadUrlCache = new DeadUrlCache({
+      ttlMs: options.deadUrlCacheTtlMs ?? 15 * 60 * 1000,
+      deadStatuses: [404, 410, 469],
+      nowProvider: this.now,
+    });
+    this.circuitBreaker = new ProviderCircuitBreaker({
+      ...(options.authCooldownMs !== undefined ? { authCooldownMs: options.authCooldownMs } : {}),
+      ...(options.rateLimitCooldownMs !== undefined
+        ? { defaultRateLimitCooldownMs: options.rateLimitCooldownMs }
+        : {}),
+      nowProvider: this.now,
+    });
+  }
+
+  public getDownloadCacheStats(): BoundedByteTtlCacheStats {
+    return this.cache.getStats();
   }
 
   public isEnabled(): boolean {
@@ -76,22 +140,29 @@ export class StremioOpenSubtitlesV3Provider implements SubtitleDiscoveryProvider
   }
 
   public setEnabled(enabled: boolean): void {
-    this.enabled = enabled;
+    if (this.enabled !== enabled) {
+      this.enabled = enabled;
+      this.circuitBreaker.reset();
+      this.searchCache.clear();
+    }
   }
 
-  private async fetchWithTimeout(url: string): Promise<Response> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
-      return await this.fetchFn(url, { method: 'GET', signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
+  public getCircuitBreakerState(): CircuitBreakerState {
+    return this.circuitBreaker.getState();
+  }
+
+  public clearSearchCache(): void {
+    this.searchCache.clear();
+  }
+
+  public isUrlMarkedDead(url: string): boolean {
+    return this.deadUrlCache.isDead(url);
   }
 
   public async discover(
     identity: StremioContentIdentity,
     language: string,
+    signal?: AbortSignal,
   ): Promise<readonly SubtitleDiscoveryCandidate[]> {
     if (!this.enabled || !identity.imdbId) {
       return [];
@@ -101,7 +172,26 @@ export class StremioOpenSubtitlesV3Provider implements SubtitleDiscoveryProvider
     if (!langDesc) {
       return [];
     }
+
+    if (this.circuitBreaker.isOpen()) {
+      return [];
+    }
+
     const acceptedCodes = getAcceptedStremioCodes(langDesc);
+    const searchKey = [
+      this.name,
+      identity.mediaType,
+      identity.canonicalId,
+      langDesc.bcp47.toLowerCase(),
+      identity.videoHash ?? '',
+      identity.videoSize !== undefined ? String(identity.videoSize) : '',
+      identity.filename ?? '',
+    ].join('|');
+
+    const cached = this.searchCache.get(searchKey);
+    if (cached !== undefined) {
+      return cached;
+    }
 
     // Preserve literal ':' in series episode IDs (e.g. tt0903747:1:2) as expected by opensubtitles-v3.strem.io
     const pathId = identity.canonicalId
@@ -126,119 +216,193 @@ export class StremioOpenSubtitlesV3Provider implements SubtitleDiscoveryProvider
       hashQuery: false,
     });
 
-    const collected = new Map<string, SubtitleDiscoveryCandidate>();
+    try {
+      return await this.searchSingleflight.run(
+        searchKey,
+        async () => {
+          const collected = new Map<string, SubtitleDiscoveryCandidate>();
 
-    for (const q of queries) {
-      try {
-        const res = await this.fetchWithTimeout(q.url);
-        if (!res.ok) continue;
-        const json = (await res.json()) as { subtitles?: unknown };
-        if (!Array.isArray(json.subtitles)) continue;
+          for (const q of queries) {
+            if (this.circuitBreaker.isOpen()) break;
+            try {
+              const res = await fetchWithTimeout(
+                this.fetchFn,
+                q.url,
+                { method: 'GET' },
+                { timeoutMs: this.timeoutMs },
+              );
+              if (res.status === 401 || res.status === 403) {
+                this.circuitBreaker.recordAuthFailure();
+                break;
+              }
+              if (res.status === 429) {
+                this.circuitBreaker.recordRateLimit(res.headers?.get?.('retry-after'));
+                break;
+              }
+              if (!res.ok) continue;
 
-        const matchedEntries: Array<{
-          entry: StremioV3SubtitleEntry;
-          rank: number;
-          releaseScore: number;
-          isHash: boolean;
-        }> = [];
+              const json = (await res.json()) as { subtitles?: unknown };
+              if (!Array.isArray(json.subtitles)) continue;
 
-        for (const raw of json.subtitles) {
-          if (!raw || typeof raw !== 'object') continue;
-          const entry = raw as StremioV3SubtitleEntry & { m?: string };
-          if (typeof entry.url !== 'string' || !/^https:\/\//i.test(entry.url)) continue;
-          const entryLang = (entry.lang ?? '').trim().toLowerCase();
-          const rank = acceptedCodes.indexOf(entryLang);
-          if (rank === -1) continue;
+              const matchedEntries: Array<{
+                entry: StremioV3SubtitleEntry;
+                rank: number;
+                releaseScore: number;
+                isHash: boolean;
+              }> = [];
 
-          // In opensubtitles-v3.strem.io, m === 'h' denotes exact OpenSubtitles moviehash match
-          const isHash = q.hashQuery && (entry.m === 'h' || entry.m === undefined);
-          const releaseScore = computeReleaseSimilarity(
-            identity.filename,
-            entry.movieReleaseName ?? entry.subtitleFileName,
-          );
-          matchedEntries.push({ entry, rank, releaseScore, isHash });
-        }
+              for (const raw of json.subtitles) {
+                if (!raw || typeof raw !== 'object') continue;
+                const entry = raw as StremioV3SubtitleEntry;
+                if (typeof entry.url !== 'string' || !/^https:\/\//i.test(entry.url)) continue;
+                if (typeof entry.lang !== 'string' || entry.lang.trim().length === 0) continue;
+                const entryLang = entry.lang.trim().toLowerCase();
+                const rank = acceptedCodes.indexOf(entryLang);
+                if (rank === -1) continue;
 
-        matchedEntries.sort(
-          (a, b) =>
-            Number(b.isHash) - Number(a.isHash) ||
-            a.rank - b.rank ||
-            b.releaseScore - a.releaseScore,
-        );
+                // Strictly classify as moviehash match ONLY when endpoint explicitly flags m === 'h'
+                const isHash = q.hashQuery && entry.m === 'h';
+                const releaseScore = computeReleaseSimilarity(
+                  identity.filename,
+                  entry.movieReleaseName ?? entry.subtitleFileName,
+                );
+                matchedEntries.push({ entry, rank, releaseScore, isHash });
+              }
 
-        for (const [idx, { entry, releaseScore, isHash }] of matchedEntries.slice(0, 6).entries()) {
-          const subId = String(entry.id ?? idx);
-          if (collected.has(subId)) continue;
-          const downloadUrl = entry.url as string;
-          collected.set(subId, {
-            candidateId: `osv3:${subId}`,
-            providerName: this.name,
-            origin: 'external',
-            language: langDesc.bcp47,
-            format: 'srt',
-            contentId: identity.canonicalId,
-            mediaType: identity.mediaType,
-            ...(identity.season !== undefined ? { season: identity.season } : {}),
-            ...(identity.episode !== undefined ? { episode: identity.episode } : {}),
-            confidence: isHash ? 'exact' : 'high',
-            matchReason: isHash
-              ? `Exact moviehash match on OpenSubtitles v3 (${entry.lang ?? langDesc.bcp47}).`
-              : `Stremio OpenSubtitles v3 match (${entry.lang ?? langDesc.bcp47}).`,
-            metadata: {
-              ...(entry.subtitleFileName ? { filename: entry.subtitleFileName } : {}),
-              ...(entry.movieReleaseName ? { releaseName: entry.movieReleaseName } : {}),
-              releaseScore,
-              moviehashMatch: isHash,
-            },
-            loadAsset: () =>
-              this.downloadSubtitle(subId, downloadUrl, langDesc.bcp47, entry.subtitleFileName),
-          });
-        }
+              matchedEntries.sort(
+                (a, b) =>
+                  Number(b.isHash) - Number(a.isHash) ||
+                  a.rank - b.rank ||
+                  b.releaseScore - a.releaseScore,
+              );
 
-        if (collected.size > 0) {
-          break;
-        }
-      } catch {
-        // Try fallback query
+              for (const [idx, { entry, releaseScore, isHash }] of matchedEntries
+                .slice(0, 6)
+                .entries()) {
+                const subId = String(entry.id ?? idx);
+                if (collected.has(subId)) continue;
+                const downloadUrl = entry.url as string;
+                collected.set(subId, {
+                  candidateId: `osv3:${subId}`,
+                  providerName: this.name,
+                  origin: 'external',
+                  language: langDesc.bcp47,
+                  format: 'srt',
+                  contentId: identity.canonicalId,
+                  mediaType: identity.mediaType,
+                  ...(identity.season !== undefined ? { season: identity.season } : {}),
+                  ...(identity.episode !== undefined ? { episode: identity.episode } : {}),
+                  confidence: isHash ? 'exact' : 'high',
+                  matchReason: isHash
+                    ? `Exact moviehash match on OpenSubtitles v3 (${entry.lang ?? langDesc.bcp47}).`
+                    : `Stremio OpenSubtitles v3 match (${entry.lang ?? langDesc.bcp47}).`,
+                  metadata: {
+                    ...(entry.subtitleFileName ? { filename: entry.subtitleFileName } : {}),
+                    ...(entry.movieReleaseName ? { releaseName: entry.movieReleaseName } : {}),
+                    releaseScore,
+                    moviehashMatch: isHash,
+                  },
+                  loadAsset: () =>
+                    this.downloadSubtitle(subId, downloadUrl, langDesc.bcp47, entry.subtitleFileName),
+                });
+              }
+
+              if (collected.size > 0) {
+                break;
+              }
+            } catch {
+              // Try fallback query
+            }
+          }
+
+          const results = Array.from(collected.values());
+          if (results.length > 0) {
+            this.searchCache.set(searchKey, results);
+          }
+          return results;
+        },
+        signal,
+      );
+    } catch (err) {
+      if (err instanceof HttpCancelledError) {
+        return [];
       }
+      return [];
     }
-
-    return Array.from(collected.values());
   }
 
   private async downloadSubtitle(
     subId: string,
     url: string,
     normalizedLanguage: string,
-    fileName?: string,
+    _fileName?: string,
   ): Promise<RawSubtitleAsset | null> {
     const cacheKey = `${normalizedLanguage}:${url}`;
     const cached = this.cache.get(cacheKey);
-    if (cached && this.now() < cached.expiresAt) {
-      return cached.asset;
+    if (cached) {
+      return cached;
     }
 
-    try {
-      const res = await this.fetchWithTimeout(url);
-      if (!res.ok) return null;
-      const content = await res.text();
-      if (!content.trim() || Buffer.byteLength(content, 'utf-8') > this.maxSubtitleBytes) {
-        return null;
-      }
-      const asset: RawSubtitleAsset = {
-        sourceId: `osv3-${subId}`,
-        language: normalizedLanguage,
-        format: detectFormat(content, fileName ?? url),
-        content,
-      };
-      if (this.cache.size >= this.maxCachedDownloads) {
-        const firstKey = this.cache.keys().next().value;
-        if (firstKey !== undefined) this.cache.delete(firstKey);
-      }
-      this.cache.set(cacheKey, { asset, expiresAt: this.now() + this.downloadCacheTtlMs });
-      return asset;
-    } catch {
+    if (this.deadUrlCache.isDead(url)) {
       return null;
     }
+
+    if (this.circuitBreaker.isOpen()) {
+      return null;
+    }
+
+    return this.downloadSingleflight.run(`${this.name}:dl:${cacheKey}`, async () => {
+      try {
+        const res = await fetchWithStrictAllowlist(
+          this.fetchFn,
+          url,
+          { method: 'GET' },
+          {
+            timeoutMs: this.timeoutMs,
+            allowedHosts: this.allowedDownloadHosts,
+            sensitiveHeaders: ['authorization', 'api-key', 'x-api-key', 'cookie'],
+          },
+        );
+        if (res.status === 401 || res.status === 403) {
+          this.circuitBreaker.recordAuthFailure();
+          return null;
+        }
+        if (res.status === 429) {
+          this.circuitBreaker.recordRateLimit(res.headers?.get?.('retry-after'));
+          return null;
+        }
+        if (!res.ok) {
+          if (this.deadUrlCache.isDeadStatus(res.status)) {
+            this.deadUrlCache.markDead(url, res.status);
+          }
+          return null;
+        }
+
+        const decoded = await readDecodedSubtitleResponse(res, {
+          maxBytes: this.maxSubtitleBytes,
+        });
+        const content = decoded.text;
+        if (!content.trim()) {
+          return null;
+        }
+
+        const detectedFormat = detectValidatedFormat(content);
+        if (!detectedFormat) {
+          return null;
+        }
+
+        const asset: RawSubtitleAsset = {
+          sourceId: `osv3-${subId}`,
+          language: normalizedLanguage,
+          format: detectedFormat,
+          content,
+        };
+        this.cache.set(cacheKey, asset);
+        return asset;
+      } catch {
+        // Unsafe URLs / timeouts / connection errors / payload-too-large are NOT marked in deadUrlCache
+        return null;
+      }
+    });
   }
 }

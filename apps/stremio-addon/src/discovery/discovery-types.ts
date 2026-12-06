@@ -30,6 +30,8 @@ export interface SubtitleDiscoveryCandidate {
     readonly releaseScore?: number;
     readonly moviehashMatch?: boolean;
     readonly syncedByAddon?: boolean;
+    readonly hearingImpaired?: boolean;
+    readonly fps?: number;
   };
   /** Lazy loader to fetch/materialize raw subtitle bytes only after matching selects this candidate. */
   loadAsset(): Promise<RawSubtitleAsset | null>;

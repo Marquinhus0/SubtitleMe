@@ -9,6 +9,10 @@ import type {
   VerticalSubtitlePosition,
 } from '../config/addon-config';
 import type { RawSubtitleAsset } from '../sources/subtitle-source.interface';
+import {
+  evaluateBilingualPairQuality,
+  type BilingualPairQualityReport,
+} from '../discovery/pair-quality';
 import { alignCuesToAnchor, computeCueSyncPercent } from './auto-sync';
 import { GeneratedSubtitleCache } from './generated-subtitle-cache';
 
@@ -24,6 +28,7 @@ export interface GeneratedSubtitleDelivery {
   autoSyncApplied?: boolean;
   autoSyncOffsetMs?: number;
   syncPercent?: number;
+  pairQuality?: BilingualPairQualityReport;
 }
 
 export interface SubtitleFileServiceOptions {
@@ -440,6 +445,7 @@ export class SubtitleFileService {
         ...(base.autoSyncApplied !== undefined ? { autoSyncApplied: base.autoSyncApplied } : {}),
         ...(base.autoSyncOffsetMs !== undefined ? { autoSyncOffsetMs: base.autoSyncOffsetMs } : {}),
         ...(base.syncPercent !== undefined ? { syncPercent: base.syncPercent } : {}),
+        ...(base.pairQuality !== undefined ? { pairQuality: base.pairQuality } : {}),
       };
     }
 
@@ -490,6 +496,12 @@ export class SubtitleFileService {
     } else {
       syncPercent = computeCueSyncPercent(parsedPrimary.cues, parsedSecondary.cues);
     }
+
+    const pairQuality = evaluateBilingualPairQuality(
+      primaryBaseCues,
+      secondaryBaseCues,
+      syncPercent,
+    );
 
     const styledPrimary = decorateCueLines(primaryBaseCues, config.primaryColor, 'none');
     const styledSecondary = decorateCueLines(
@@ -561,6 +573,7 @@ export class SubtitleFileService {
       autoSyncApplied,
       autoSyncOffsetMs,
       syncPercent,
+      pairQuality,
     };
   }
 }
