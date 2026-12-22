@@ -1,0 +1,19 @@
+name: AgilizeMe Project Sync
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  add-issue-to-project:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add issue to AgilizeMe Project
+        uses: actions/add-to-project@v1.0.2
+        with:
+          project-url: https://github.com/users/Marquinhus0/projects/2
+          github-token: ${{ secrets.AGILIZEME_PROJECT_TOKEN }}
