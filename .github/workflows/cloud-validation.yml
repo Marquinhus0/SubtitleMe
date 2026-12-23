@@ -2,6 +2,9 @@ name: Cloud Persistence & Docker Stack Validation
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - validation/sprint-32-cloud
 
 permissions:
   contents: read
