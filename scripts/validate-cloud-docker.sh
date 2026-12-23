@@ -17,9 +17,23 @@ for tool in docker openssl curl grep sed; do
 done
 
 HOST_HEADER="${ADDON_DOMAIN:-localhost}"
+HTTP_HOST_PORT="${CADDY_HTTP_HOST_PORT:-80}"
+HTTPS_HOST_PORT="${CADDY_HTTPS_HOST_PORT:-443}"
+
+if [[ "$HTTP_HOST_PORT" == "80" ]]; then
+  HTTP_ORIGIN="http://${HOST_HEADER}"
+else
+  HTTP_ORIGIN="http://${HOST_HEADER}:${HTTP_HOST_PORT}"
+fi
+
+if [[ "$HTTPS_HOST_PORT" == "443" ]]; then
+  HTTPS_ORIGIN="https://${HOST_HEADER}"
+else
+  HTTPS_ORIGIN="https://${HOST_HEADER}:${HTTPS_HOST_PORT}"
+fi
 
 curl_https() {
-  curl -sk --resolve "${HOST_HEADER}:443:127.0.0.1" "$@"
+  curl -sk --resolve "${HOST_HEADER}:${HTTPS_HOST_PORT}:127.0.0.1" "$@"
 }
 
 echo "[1/10] Checking Docker Compose syntax and preserved bcrypt hash..."
@@ -57,14 +71,14 @@ done
 
 CADDY_READY=0
 for _ in $(seq 1 30); do
-  CODE="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/health" || true)"
+  CODE="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/health" || true)"
   if [[ "$CODE" == "200" ]]; then
     CADDY_READY=1
     break
   fi
   sleep 1
 done
-[[ "$CADDY_READY" == "1" ]] || { echo "ERROR: Caddy HTTPS endpoint did not become ready on https://${HOST_HEADER}/health" >&2; exit 1; }
+[[ "$CADDY_READY" == "1" ]] || { echo "ERROR: Caddy HTTPS endpoint did not become ready on ${HTTPS_ORIGIN}/health" >&2; exit 1; }
 
 echo "[5/10] Validating Caddy configuration & container hardening invariants..."
 docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile
@@ -114,41 +128,44 @@ MIG_VER="$(docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "$
 [[ "$MIG_VER" == "1" ]] || { echo "ERROR: Expected schema_migrations version 1, got '$MIG_VER'" >&2; exit 1; }
 
 echo "[7/10] Validating HTTPS routes, Basic Auth enforcement, blocked paths & security headers..."
-HTTP_REDIR_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --resolve "${HOST_HEADER}:80:127.0.0.1" "http://${HOST_HEADER}/manifest.json" || true)"
-[[ "$HTTP_REDIR_STATUS" == "308" || "$HTTP_REDIR_STATUS" == "301" ]] || { echo "ERROR: Expected HTTP->HTTPS redirect on port 80, got $HTTP_REDIR_STATUS" >&2; exit 1; }
+HTTP_REDIR_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --resolve "${HOST_HEADER}:${HTTP_HOST_PORT}:127.0.0.1" "${HTTP_ORIGIN}/manifest.json")"
+[[ "$HTTP_REDIR_STATUS" == "308" || "$HTTP_REDIR_STATUS" == "301" ]] || { echo "ERROR: Expected HTTP->HTTPS redirect on port ${HTTP_HOST_PORT}, got $HTTP_REDIR_STATUS" >&2; exit 1; }
 
-MANIFEST_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/manifest.json")"
+MANIFEST_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/manifest.json")"
 [[ "$MANIFEST_STATUS" == "200" ]] || { echo "ERROR: /manifest.json expected 200, got $MANIFEST_STATUS" >&2; exit 1; }
 
-CFG_UNAUTH_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/configure")"
+CFG_UNAUTH_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/configure")"
 [[ "$CFG_UNAUTH_STATUS" == "401" ]] || { echo "ERROR: /configure without Basic Auth expected 401, got $CFG_UNAUTH_STATUS" >&2; exit 1; }
 
-CFG_SPOOF_BORDER="$(curl_https -o /dev/null -w '%{http_code}' -H "X-SubtitleMe-Border-Auth: spoofed_secret" "https://${HOST_HEADER}/configure")"
+CFG_SPOOF_BORDER="$(curl_https -o /dev/null -w '%{http_code}' -H "X-SubtitleMe-Border-Auth: spoofed_secret" "${HTTPS_ORIGIN}/configure")"
 [[ "$CFG_SPOOF_BORDER" == "401" ]] || { echo "ERROR: /configure with spoofed border header expected 401, got $CFG_SPOOF_BORDER" >&2; exit 1; }
 
-READY_EDGE_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/ready")"
+READY_EDGE_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/ready")"
 [[ "$READY_EDGE_STATUS" == "404" ]] || { echo "ERROR: /ready must be 404 at edge, got $READY_EDGE_STATUS" >&2; exit 1; }
 
-COMPANION_EDGE_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/companion/health")"
+COMPANION_EDGE_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/companion/health")"
 [[ "$COMPANION_EDGE_STATUS" == "404" ]] || { echo "ERROR: /companion/health must be 404 at edge, got $COMPANION_EDGE_STATUS" >&2; exit 1; }
 
-HEADERS_OUT="$(curl_https -I "https://${HOST_HEADER}/health")"
+HEADERS_OUT="$(curl_https -I "${HTTPS_ORIGIN}/health")"
 echo "$HEADERS_OUT" | grep -iq 'referrer-policy: no-referrer' || { echo "ERROR: Missing Referrer-Policy: no-referrer" >&2; exit 1; }
 echo "$HEADERS_OUT" | grep -iq 'x-content-type-options: nosniff' || { echo "ERROR: Missing X-Content-Type-Options: nosniff" >&2; exit 1; }
 echo "$HEADERS_OUT" | grep -iq 'strict-transport-security:' || { echo "ERROR: Missing Strict-Transport-Security header" >&2; exit 1; }
 
 # Verify Caddy matches multi-segment /u/:token/subtitles/* publicly (returning 401 from Node, NOT 401 Basic Auth or 404)
 DUMMY_TOKEN="st_SmokeValidationTokenRedaction123456"
-BAD_MAN_STATUS="$(curl_https -o /dev/null -w '%{http_code}' -H "Referer: https://evil.example/leak-check" "https://${HOST_HEADER}/u/${DUMMY_TOKEN}/manifest.json")"
+BAD_MAN_STATUS="$(curl_https -o /dev/null -w '%{http_code}' -H "Referer: https://evil.example/leak-check" "${HTTPS_ORIGIN}/u/${DUMMY_TOKEN}/manifest.json")"
 [[ "$BAD_MAN_STATUS" == "401" ]] || { echo "ERROR: invalid /u/:token/manifest.json expected 401, got $BAD_MAN_STATUS" >&2; exit 1; }
 
-BAD_SUB_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/u/${DUMMY_TOKEN}/subtitles/movie/tt0133093.json")"
+BAD_SUB_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/${DUMMY_TOKEN}/subtitles/movie/tt0133093.json")"
 [[ "$BAD_SUB_STATUS" == "401" ]] || { echo "ERROR: invalid /u/:token/subtitles/movie/tt0133093.json expected 401, got $BAD_SUB_STATUS" >&2; exit 1; }
+
+BAD_SERIES_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/${DUMMY_TOKEN}/subtitles/series/tt0944947:1:1.json")"
+[[ "$BAD_SERIES_STATUS" == "401" ]] || { echo "ERROR: invalid /u/:token/subtitles/series/tt0944947:1:1.json expected 401, got $BAD_SERIES_STATUS" >&2; exit 1; }
 
 PERSISTED_TOKEN=""
 if [[ -n "${CADDY_TEST_ADMIN_PASSWORD:-}" ]]; then
   echo "[8/10] Testing authenticated /configure, encrypted PostgreSQL persistence & container restart..."
-  CFG_HTML="$(curl_https -fsS -u "${CADDY_ADMIN_USER:-admin}:${CADDY_TEST_ADMIN_PASSWORD}" "https://${HOST_HEADER}/configure")"
+  CFG_HTML="$(curl_https -fsS -u "${CADDY_ADMIN_USER:-admin}:${CADDY_TEST_ADMIN_PASSWORD}" "${HTTPS_ORIGIN}/configure")"
   SESSION_TOKEN="$(printf '%s' "$CFG_HTML" | sed -n 's/.*<meta name="subtitleme-token" content="\([^"]*\)".*/\1/p' | head -n1)"
   [[ -n "$SESSION_TOKEN" ]] || { echo "ERROR: Failed to extract session token from authenticated /configure" >&2; exit 1; }
 
@@ -160,7 +177,7 @@ if [[ -n "${CADDY_TEST_ADMIN_PASSWORD:-}" ]]; then
     -H "X-SubtitleMe-Token: ${SESSION_TOKEN}" \
     -H "X-SubtitleMe-CSRF: 1" \
     -d '{"v3Enabled":true,"subdlEnabled":true,"subdlApiKey":"DUMMY_CI_SUBDL_KEY_NO_REAL_SECRET"}' \
-    "https://${HOST_HEADER}/companion/opensubtitles")"
+    "${HTTPS_ORIGIN}/companion/opensubtitles")"
   [[ "$SAVE_PROV_CODE" == "200" ]] || { echo "ERROR: Saving smoke provider config expected 200, got $SAVE_PROV_CODE" >&2; exit 1; }
 
   INSTALL_JSON="$(curl_https -fsS \
@@ -170,11 +187,11 @@ if [[ -n "${CADDY_TEST_ADMIN_PASSWORD:-}" ]]; then
     -H "X-SubtitleMe-Token: ${SESSION_TOKEN}" \
     -H "X-SubtitleMe-CSRF: 1" \
     -d '{"primaryLanguage":"en","secondaryLanguage":"pt-BR","rotateToken":true}' \
-    "https://${HOST_HEADER}/companion/install-url")"
+    "${HTTPS_ORIGIN}/companion/install-url")"
   PERSISTED_TOKEN="$(printf '%s' "$INSTALL_JSON" | grep -oE 'st_[A-Za-z0-9_-]+' | head -n1 || true)"
   [[ -n "$PERSISTED_TOKEN" ]] || { echo "ERROR: Failed to obtain persisted profile token from /companion/install-url" >&2; exit 1; }
 
-  LIVE_MAN_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/u/${PERSISTED_TOKEN}/manifest.json")"
+  LIVE_MAN_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/${PERSISTED_TOKEN}/manifest.json")"
   [[ "$LIVE_MAN_STATUS" == "200" ]] || { echo "ERROR: Valid /u/:token/manifest.json expected 200, got $LIVE_MAN_STATUS" >&2; exit 1; }
 else
   echo "[8/10] CADDY_TEST_ADMIN_PASSWORD not set; skipping authenticated /configure persistence smoke..."
@@ -191,7 +208,7 @@ done
 docker compose exec -T addon node -e "fetch('http://127.0.0.1:7000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 if [[ -n "$PERSISTED_TOKEN" ]]; then
-  AFTER_RESTART_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "https://${HOST_HEADER}/u/${PERSISTED_TOKEN}/manifest.json")"
+  AFTER_RESTART_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/${PERSISTED_TOKEN}/manifest.json")"
   [[ "$AFTER_RESTART_STATUS" == "200" ]] || { echo "ERROR: Persisted profile token failed after restart (got $AFTER_RESTART_STATUS)" >&2; exit 1; }
 
   ENC_COUNT="$(docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -tAc "SELECT COUNT(*) FROM provider_credentials WHERE provider = 'subdl' AND envelope_version = 1 AND ciphertext IS NOT NULL AND ciphertext NOT LIKE '%DUMMY_CI_SUBDL_KEY%';" | tr -d '[:space:]')"

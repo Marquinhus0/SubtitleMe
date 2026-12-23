@@ -80,17 +80,21 @@ jobs:
           CI_ADMIN_PASSWORD="$(openssl rand -hex 12)"
           HASH="$(docker run --rm caddy:2-alpine caddy hash-password --plaintext "$CI_ADMIN_PASSWORD")"
 
-          # Single-quote bcrypt hash so Compose .env parser does not expand $2a/$14 tokens
+          # Single-quote bcrypt hash so Compose .env parser does not expand $2a/$14 tokens.
+          # Use non-conflicting host ports in CI (runner hosts may bind port 443/tcp);
+          # Caddy continues listening internally on ports 80 and 443.
           cat <<EOF > .env
           ADDON_DOMAIN=localhost
-          PUBLIC_BASE_URL=https://localhost
+          PUBLIC_BASE_URL=https://localhost:8443
+          CADDY_HTTP_HOST_PORT=8080
+          CADDY_HTTPS_HOST_PORT=8443
           CADDY_ADMIN_USER=admin
           CADDY_ADMIN_PASSWORD_HASH='$HASH'
           PGDATABASE=subtitleme
           PGUSER=subtitleme
           EOF
 
-          CADDY_TEST_ADMIN_PASSWORD="$CI_ADMIN_PASSWORD" bash ./scripts/validate-cloud-docker.sh
+          CADDY_HTTP_HOST_PORT=8080 CADDY_HTTPS_HOST_PORT=8443 CADDY_TEST_ADMIN_PASSWORD="$CI_ADMIN_PASSWORD" bash ./scripts/validate-cloud-docker.sh
 
       - name: Collect redacted service log summary
         if: always()
