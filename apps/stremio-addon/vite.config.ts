@@ -24,7 +24,7 @@ export default {
     emptyOutDir: true,
     ssr: resolve(currentDir, 'src/index.ts'),
     rollupOptions: {
-      external: [...nodeBuiltins, 'stremio-addon-sdk'],
+      external: [...nodeBuiltins, 'stremio-addon-sdk', 'pg'],
       output: {
         entryFileNames: 'index.mjs',
         format: 'esm',

@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 
 export const COMPANION_TOKEN_HEADER = 'x-subtitleme-token';
@@ -12,10 +12,25 @@ export interface CompanionAuthOptions {
   nowProvider?: () => number;
 }
 
+export interface ScopedSessionSubject {
+  readonly userId: string;
+  readonly profileId?: string;
+}
+
 export interface CompanionAuthResult {
   readonly authorized: boolean;
   readonly statusCode: 200 | 401 | 403;
   readonly reason?: string;
+  readonly sessionSubject?: ScopedSessionSubject;
+}
+
+interface ScopedSessionRecord {
+  readonly expiresAt: number;
+  readonly subject?: ScopedSessionSubject;
+}
+
+function hashSessionToken(token: string): string {
+  return createHash('sha256').update(token, 'utf-8').digest('hex');
 }
 
 /**
@@ -38,6 +53,8 @@ export class CompanionAuth {
   private readonly now: () => number;
   private readonly allowedOrigins = new Set<string>();
   private readonly allowedHosts = new Set<string>();
+  private readonly scopedSessions = new Map<string, ScopedSessionRecord>();
+  private readonly maxScopedSessions = 500;
 
   public constructor(optionsOrPort?: number | CompanionAuthOptions, explicitToken?: string) {
     const opts: CompanionAuthOptions =
@@ -89,6 +106,45 @@ export class CompanionAuth {
     this.sessionToken = randomBytes(32).toString('hex');
     this.expiresAt = this.now() + this.sessionTtlMs;
     return this.sessionToken;
+  }
+
+  /**
+   * Issues an independent per-session / per-user 256-bit token (stored internally
+   * solely as a SHA-256 digest) so multiple cloud sessions/users never share state.
+   */
+  public issueScopedSession(subject?: ScopedSessionSubject): string {
+    const now = this.now();
+    for (const [digest, entry] of this.scopedSessions.entries()) {
+      if (now >= entry.expiresAt) {
+        this.scopedSessions.delete(digest);
+      }
+    }
+    if (this.scopedSessions.size >= this.maxScopedSessions) {
+      const oldest = this.scopedSessions.keys().next().value;
+      if (oldest !== undefined) {
+        this.scopedSessions.delete(oldest);
+      }
+    }
+    const token = randomBytes(32).toString('hex');
+    this.scopedSessions.set(hashSessionToken(token), {
+      expiresAt: now + this.sessionTtlMs,
+      ...(subject ? { subject } : {}),
+    });
+    return token;
+  }
+
+  public revokeScopedSession(token: string | undefined): boolean {
+    if (!token) return false;
+    return this.scopedSessions.delete(hashSessionToken(token));
+  }
+
+  public revokeRequestSession(req: IncomingMessage): void {
+    const rawToken = req.headers[COMPANION_TOKEN_HEADER];
+    const token = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+    if (token && this.revokeScopedSession(token)) {
+      return;
+    }
+    this.revokeSession();
   }
 
   public getSessionToken(): string {
@@ -151,6 +207,69 @@ export class CompanionAuth {
     return { authorized: true, statusCode: 200 };
   }
 
+  /**
+   * Verifies non-expired `X-SubtitleMe-Token` and optional `X-SubtitleMe-CSRF: 1`
+   * independently of `Host`/`Origin` validation (reusable across companion loopback
+   * and cloud border-authenticated routes).
+   */
+  public verifyTokenAndCsrf(req: IncomingMessage, requireCsrf: boolean): CompanionAuthResult {
+    const rawToken = req.headers[COMPANION_TOKEN_HEADER];
+    const token = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+
+    let matchedScoped: ScopedSessionRecord | undefined;
+    if (token) {
+      const digest = hashSessionToken(token);
+      const entry = this.scopedSessions.get(digest);
+      if (entry) {
+        if (this.now() >= entry.expiresAt) {
+          this.scopedSessions.delete(digest);
+          return {
+            authorized: false,
+            statusCode: 401,
+            reason: 'Session token expired. Reload /configure to obtain a fresh session token.',
+          };
+        }
+        matchedScoped = entry;
+      }
+    }
+
+    if (!matchedScoped) {
+      if (this.isSessionExpired()) {
+        return {
+          authorized: false,
+          statusCode: 401,
+          reason: 'Session token expired. Reload /configure to obtain a fresh local session token.',
+        };
+      }
+
+      if (!this.verifyToken(token)) {
+        return {
+          authorized: false,
+          statusCode: 401,
+          reason: 'Missing or invalid Companion session token.',
+        };
+      }
+    }
+
+    if (requireCsrf) {
+      const rawCsrf = req.headers[COMPANION_CSRF_HEADER];
+      const csrf = Array.isArray(rawCsrf) ? rawCsrf[0] : rawCsrf;
+      if (csrf !== '1') {
+        return {
+          authorized: false,
+          statusCode: 403,
+          reason: 'Missing required CSRF protection header.',
+        };
+      }
+    }
+
+    return {
+      authorized: true,
+      statusCode: 200,
+      ...(matchedScoped?.subject ? { sessionSubject: matchedScoped.subject } : {}),
+    };
+  }
+
   public authorizeRequest(req: IncomingMessage, requireCsrf: boolean): CompanionAuthResult {
     const hostCheck = this.validateHostHeader(req);
     if (!hostCheck.authorized) {
@@ -169,36 +288,6 @@ export class CompanionAuth {
       };
     }
 
-    if (this.isSessionExpired()) {
-      return {
-        authorized: false,
-        statusCode: 401,
-        reason: 'Session token expired. Reload /configure to obtain a fresh local session token.',
-      };
-    }
-
-    const rawToken = req.headers[COMPANION_TOKEN_HEADER];
-    const token = Array.isArray(rawToken) ? rawToken[0] : rawToken;
-    if (!this.verifyToken(token)) {
-      return {
-        authorized: false,
-        statusCode: 401,
-        reason: 'Missing or invalid Companion session token.',
-      };
-    }
-
-    if (requireCsrf) {
-      const rawCsrf = req.headers[COMPANION_CSRF_HEADER];
-      const csrf = Array.isArray(rawCsrf) ? rawCsrf[0] : rawCsrf;
-      if (csrf !== '1') {
-        return {
-          authorized: false,
-          statusCode: 403,
-          reason: 'Missing required CSRF protection header.',
-        };
-      }
-    }
-
-    return { authorized: true, statusCode: 200 };
+    return this.verifyTokenAndCsrf(req, requireCsrf);
   }
 }
