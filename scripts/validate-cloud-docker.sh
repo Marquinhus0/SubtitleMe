@@ -101,9 +101,11 @@ console.log('OK: all 3 Docker Secrets readable by node and not world-readable.')
 
 echo "[6/10] Verifying PostgreSQL 17 isolation, migrations & schema..."
 PG_PORT_MAP="$(docker compose port postgres 5432 2>/dev/null || true)"
-if [[ -n "$PG_PORT_MAP" ]]; then
-  echo "ERROR: PostgreSQL port 5432 is unexpectedly mapped publicly: $PG_PORT_MAP" >&2
-  exit 1
+PG_INSPECT_PORTS="$(docker inspect --format='{{json .NetworkSettings.Ports}}' "$(docker compose ps -q postgres)")"
+if command -v node >/dev/null 2>&1; then
+  node scripts/check-compose-port.mjs "$PG_PORT_MAP" --inspect-ports "$PG_INSPECT_PORTS"
+else
+  docker compose exec -T addon node -e "$(cat scripts/check-compose-port.mjs)" "$PG_PORT_MAP" --inspect-ports "$PG_INSPECT_PORTS"
 fi
 docker compose exec -T postgres pg_isready -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}"
 docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -c 'SELECT version();'

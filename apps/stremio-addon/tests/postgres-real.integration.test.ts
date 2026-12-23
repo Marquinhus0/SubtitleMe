@@ -76,14 +76,17 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
   it('validates constraints, transactions, rollback, owner bootstrap, 2x2 multi-user isolation, KEK rotation, restart persistence, and recovery on real PostgreSQL 17', async () => {
     const repos = createPgCloudRepositories(pool);
 
+    const ownerEmail = 'realpg-owner@subtitleme.local';
+    const ownerDisplayName = 'Real PG Owner';
+
     // Idempotent owner provisioning
     const boot1 = await repos.ensureOwnerBootstrap({
-      email: 'realpg-owner@subtitleme.local',
-      displayName: 'Real PG Owner',
+      email: ownerEmail,
+      displayName: ownerDisplayName,
     });
     const boot2 = await repos.ensureOwnerBootstrap({
-      email: 'realpg-owner@subtitleme.local',
-      displayName: 'Real PG Owner',
+      email: ownerEmail,
+      displayName: ownerDisplayName,
     });
     expect(boot1.owner.id).toBe(boot2.owner.id);
     expect(boot2.createdOwner).toBe(false);
@@ -131,6 +134,8 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
     const kekV2 = randomBytes(32).toString('hex');
     const svc1 = new CloudProfileService({
       repositories: repos,
+      ownerEmail,
+      ownerDisplayName,
       cipher: new EnvelopeCipher(
         new StaticCloudKekProvider({ activeKeyId: 'kek-v1', activeKeyRaw: kekV1 }),
       ),
@@ -172,6 +177,8 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
     // KEK rotation: preflight failure without retired key + mid-batch interruption + resume on real PG 17
     const svcMissingOld = new CloudProfileService({
       repositories: repos,
+      ownerEmail,
+      ownerDisplayName,
       cipher: new EnvelopeCipher(
         new StaticCloudKekProvider({ activeKeyId: 'kek-v2', activeKeyRaw: kekV2 }),
       ),
@@ -195,6 +202,8 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
     };
     const svcInterrupted = new CloudProfileService({
       repositories: createPgCloudRepositories(flakyPool),
+      ownerEmail,
+      ownerDisplayName,
       cipher: new EnvelopeCipher(
         new StaticCloudKekProvider({
           activeKeyId: 'kek-v2',
@@ -209,6 +218,8 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
 
     const svcResume = new CloudProfileService({
       repositories: repos,
+      ownerEmail,
+      ownerDisplayName,
       cipher: new EnvelopeCipher(
         new StaticCloudKekProvider({
           activeKeyId: 'kek-v2',
@@ -246,6 +257,8 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
 
     const svcAfterRestart = new CloudProfileService({
       repositories: createPgCloudRepositories(pool),
+      ownerEmail,
+      ownerDisplayName,
       cipher: new EnvelopeCipher(
         new StaticCloudKekProvider({ activeKeyId: 'kek-v2', activeKeyRaw: kekV2 }),
       ),
