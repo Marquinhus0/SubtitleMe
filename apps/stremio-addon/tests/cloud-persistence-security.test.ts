@@ -353,4 +353,73 @@ describe('Sprint 32.2 — PostgreSQL Pool, Migrations & Repositories', () => {
     expect(afterDelete.profileTokens.some((t) => t.profile_id === livingRoom.id)).toBe(false);
     expect(afterDelete.providerCredentials.some((c) => c.profile_id === livingRoom.id)).toBe(false);
   });
+
+  it('normalizes node-postgres multi-statement QueryResult[] arrays and rejects malformed results', async () => {
+    const callArgs: unknown[][] = [];
+    const mockClient = {
+      query: async (...args: unknown[]) => {
+        callArgs.push(args);
+        const sql = String(args[0]);
+        if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.includes('CREATE TABLE')) {
+          // Real node-postgres Simple Query behavior for multi-statement DDL: returns QueryResult[]
+          return [
+            { command: 'CREATE', rows: [], rowCount: null },
+            { command: 'CREATE', rows: [], rowCount: null },
+          ];
+        }
+        if (sql === 'EMPTY_ARRAY') {
+          return [];
+        }
+        if (sql === 'BAD_SHAPE') {
+          return { unexpected: true };
+        }
+        return { rows: [{ ok: 1 }], rowCount: 1 };
+      },
+      release: () => {},
+    };
+
+    const pool = new PgDatabasePool(
+      {
+        host: '127.0.0.1',
+        database: 'subtitleme',
+        user: 'subtitleme',
+        password: 'unit_test_password',
+        poolFactory: () =>
+          ({
+            on: () => {},
+            query: mockClient.query,
+            connect: async () => mockClient,
+            end: async () => {},
+          }) as unknown as Pool,
+      },
+      {},
+    );
+
+    // Unparameterized multi-statement DDL uses 1-arg Simple Query protocol and returns valid SqlQueryResult
+    const poolDdl = await pool.query('CREATE TABLE a (id INT); CREATE TABLE b (id INT);');
+    expect(poolDdl).toEqual({ rows: [], rowCount: 0 });
+    expect(callArgs[callArgs.length - 1]).toHaveLength(1);
+
+    // Transaction multi-statement DDL (exact path used by PgMigrationRunner.migrateUp)
+    const txDdl = await pool.transaction(async (tx) => {
+      return tx.query('CREATE TABLE c (id INT); CREATE TABLE d (id INT);');
+    });
+    expect(txDdl).toEqual({ rows: [], rowCount: 0 });
+
+    // Parameterized single query still passes params array
+    const single = await pool.query('SELECT $1 AS ok', [1]);
+    expect(single).toEqual({ rows: [{ ok: 1 }], rowCount: 1 });
+    expect(callArgs[callArgs.length - 1]).toHaveLength(2);
+
+    // Empty array multi-statement edge case
+    expect(await pool.query('EMPTY_ARRAY')).toEqual({ rows: [], rowCount: 0 });
+
+    // Malformed result shape fails closed with DatabaseExecutionError (never masks bugs)
+    await expect(pool.query('BAD_SHAPE')).rejects.toThrow(/unexpected query result format/i);
+
+    await pool.close();
+  });
 });

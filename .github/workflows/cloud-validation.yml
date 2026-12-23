@@ -72,7 +72,10 @@ jobs:
           openssl rand -hex 32 | tr -d '\r\n' > deploy/secrets/cloud_admin_border_secret
           openssl rand -hex 32 | tr -d '\r\n' > deploy/secrets/postgres_password
           openssl rand -base64 32 | tr -d '\r\n' > deploy/secrets/subtitleme_kek
-          chmod 600 deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
+          chmod 400 deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
+          # Standalone Docker Compose bind-mounts file secrets preserving host UID/GID/mode.
+          # The addon container runs as non-root `node` (UID 1000 / GID 1000).
+          sudo chown 1000:1000 deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
 
           CI_ADMIN_PASSWORD="$(openssl rand -hex 12)"
           HASH="$(docker run --rm caddy:2-alpine caddy hash-password --plaintext "$CI_ADMIN_PASSWORD")"
@@ -100,4 +103,4 @@ jobs:
         if: always()
         run: |
           docker compose down -v --remove-orphans || true
-          rm -f .env deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
+          sudo rm -f .env deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek

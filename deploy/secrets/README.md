@@ -11,16 +11,22 @@ Before starting the stack with `docker compose up`, generate the three required 
 ```bash
 # 1. Border auth secret between Caddy and Node addon
 openssl rand -hex 32 | tr -d '\r\n' > deploy/secrets/cloud_admin_border_secret
-chmod 600 deploy/secrets/cloud_admin_border_secret
 
 # 2. PostgreSQL password (internal network only)
 openssl rand -hex 32 | tr -d '\r\n' > deploy/secrets/postgres_password
-chmod 600 deploy/secrets/postgres_password
 
 # 3. 256-bit Master KEK (Envelope Encryption AES-256-GCM, never stored in Postgres)
 openssl rand -base64 32 | tr -d '\r\n' > deploy/secrets/subtitleme_kek
-chmod 600 deploy/secrets/subtitleme_kek
+
+# Standalone Docker Compose bind-mounts file secrets preserving host UID/GID/mode
+# (Swarm `uid`/`gid`/`mode` options are ignored outside Swarm mode).
+# The `addon` container runs as non-root `node` (UID 1000 / GID 1000).
+# `postgres` and `caddy` read their secrets as root before serving/dropping privileges.
+sudo chown 1000:1000 deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
+chmod 400 deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
 ```
+
+Do **not** use `chmod 644` (world-readable) for secrets in production.
 
 Notice: Keep an offline backup of `subtitleme_kek` in a secure password/secret vault. Losing the KEK
 makes encrypted provider credentials unrecoverable by design (fail-closed, zero plaintext fallback).

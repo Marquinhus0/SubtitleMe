@@ -1,4 +1,4 @@
-import type { Pool, PoolClient, PoolConfig } from 'pg';
+import type { Pool, PoolClient, PoolConfig, QueryResult } from 'pg';
 import { redactSensitiveData } from '../security/log-redaction.js';
 import { resolveSecretFromFileOrEnv } from '../security/mounted-secrets.js';
 import {
@@ -45,6 +45,37 @@ function parseBoundedInt(
 function sanitizeDbErrorMessage(err: unknown, secretsToRedact: readonly string[]): string {
   const raw = err instanceof Error ? err.message : 'Database operation failed';
   return redactSensitiveData(raw, secretsToRedact);
+}
+
+function normalizePgResult<T extends Record<string, unknown>>(
+  result: QueryResult<T> | readonly QueryResult<T>[],
+): SqlQueryResult<T> {
+  if (Array.isArray(result)) {
+    if (result.length === 0) {
+      return { rows: [], rowCount: 0 };
+    }
+    const last = result[result.length - 1];
+    if (!last || typeof last !== 'object' || !Array.isArray(last.rows)) {
+      throw new DatabaseExecutionError(
+        'PostgreSQL returned an unexpected multi-statement query result format.',
+      );
+    }
+    return {
+      rows: last.rows,
+      rowCount: last.rowCount ?? last.rows.length,
+    };
+  }
+
+  if (!result || typeof result !== 'object' || !('rows' in result) || !Array.isArray(result.rows)) {
+    throw new DatabaseExecutionError(
+      'PostgreSQL returned an unexpected query result format.',
+    );
+  }
+
+  return {
+    rows: result.rows,
+    rowCount: result.rowCount ?? result.rows.length,
+  };
 }
 
 export function resolvePgPoolConfigFromEnv(
@@ -226,12 +257,17 @@ export class PgDatabasePool implements SqlExecutor {
       throw new DatabaseExecutionError('PostgreSQL pool has already been closed.', 'POOL_CLOSED');
     }
     try {
-      const result = await this.pool.query<T>(sql, [...params]);
-      return {
-        rows: result.rows,
-        rowCount: result.rowCount ?? result.rows.length,
-      };
+      const result =
+        params.length > 0
+          ? await this.pool.query<T>(sql, [...params])
+          : await this.pool.query<T>(sql);
+      return normalizePgResult(
+        result as unknown as QueryResult<T> | readonly QueryResult<T>[],
+      );
     } catch (err) {
+      if (err instanceof DatabaseExecutionError) {
+        throw err;
+      }
       const code =
         typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
           ? err.code
@@ -261,12 +297,17 @@ export class PgDatabasePool implements SqlExecutor {
         params: readonly unknown[] = [],
       ): Promise<SqlQueryResult<R>> => {
         try {
-          const result = await client.query<R>(sql, [...params]);
-          return {
-            rows: result.rows,
-            rowCount: result.rowCount ?? result.rows.length,
-          };
+          const result =
+            params.length > 0
+              ? await client.query<R>(sql, [...params])
+              : await client.query<R>(sql);
+          return normalizePgResult(
+            result as unknown as QueryResult<R> | readonly QueryResult<R>[],
+          );
         } catch (err) {
+          if (err instanceof DatabaseExecutionError) {
+            throw err;
+          }
           const code =
             typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
               ? err.code

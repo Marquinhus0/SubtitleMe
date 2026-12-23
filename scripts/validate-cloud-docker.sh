@@ -76,6 +76,29 @@ if docker compose exec -T addon sh -c 'touch /app/.ro_check 2>/dev/null'; then
   exit 1
 fi
 
+# Verify all three mounted Docker Secrets are readable by non-root `node` (UID 1000) and NOT world-readable
+docker compose exec -T addon node -e "
+const fs = require('node:fs');
+const secrets = [
+  '/run/secrets/cloud_admin_border_secret',
+  '/run/secrets/postgres_password',
+  '/run/secrets/subtitleme_kek',
+];
+for (const p of secrets) {
+  const st = fs.statSync(p);
+  if ((st.mode & 0o004) !== 0) {
+    console.error('ERROR: secret is world-readable:', p, (st.mode & 0o777).toString(8));
+    process.exit(1);
+  }
+  const content = fs.readFileSync(p, 'utf8').trim();
+  if (!content) {
+    console.error('ERROR: secret is empty:', p);
+    process.exit(1);
+  }
+}
+console.log('OK: all 3 Docker Secrets readable by node and not world-readable.');
+"
+
 echo "[6/10] Verifying PostgreSQL 17 isolation, migrations & schema..."
 PG_PORT_MAP="$(docker compose port postgres 5432 2>/dev/null || true)"
 if [[ -n "$PG_PORT_MAP" ]]; then
