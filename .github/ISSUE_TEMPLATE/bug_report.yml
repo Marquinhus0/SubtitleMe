@@ -1,0 +1,66 @@
+name: "Bug Report"
+description: "Registre um defeito ou comportamento inesperado."
+title: "fix: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: "Forneça informações suficientes para reproduzir e investigar o problema."
+  - type: input
+    id: summary
+    attributes:
+      label: Resumo do problema
+      description: "Descreva o defeito em uma frase."
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Comportamento atual
+      description: "O que acontece atualmente?"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportamento esperado
+      description: "O que deveria acontecer?"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Passos para reproduzir
+      description: "Liste os passos em ordem."
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Ambiente e versão
+      description: "Informe sistema operacional, dispositivo, versão do app e outros dados relevantes."
+      placeholder: "Ex.: Android 14, versão 1.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: Frequência
+      options:
+        - Sempre
+        - Frequentemente
+        - Às vezes
+        - Ocorreu uma vez
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidências
+      description: "Anexe capturas, vídeos, logs ou mensagens de erro, removendo dados sensíveis."
+    validations:
+      required: false

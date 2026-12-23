@@ -1,0 +1,58 @@
+name: "QA / Test Case"
+description: "Documente um cenário de teste ou uma validação de qualidade."
+title: "test: "
+labels: []
+body:
+  - type: input
+    id: feature
+    attributes:
+      label: Funcionalidade testada
+      description: "Qual fluxo, módulo ou componente será validado?"
+    validations:
+      required: true
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objetivo do teste
+      description: "O que este teste pretende verificar?"
+    validations:
+      required: true
+  - type: textarea
+    id: preconditions
+    attributes:
+      label: Pré-condições
+      description: "Informe estado inicial, dados, permissões e configurações necessárias."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Etapas de execução
+      description: "Liste as ações na ordem em que devem ser executadas."
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Resultado esperado
+      description: "Descreva o resultado correto e verificável."
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Resultado obtido
+      description: "Preencha durante a execução do teste."
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidências
+      description: "Inclua capturas, logs, vídeos ou outros artefatos de teste."
+    validations:
+      required: false

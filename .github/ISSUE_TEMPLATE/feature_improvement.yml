@@ -1,0 +1,48 @@
+name: "Feature / Improvement"
+description: "Proponha uma nova funcionalidade ou melhoria."
+title: "feat: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Descreva a necessidade e o valor esperado. Preencha em português e use critérios verificáveis.
+  - type: input
+    id: summary
+    attributes:
+      label: Resumo
+      description: "O que deve ser criado ou melhorado?"
+      placeholder: "Ex.: adicionar busca por título e autor"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Problema ou oportunidade
+      description: "Explique o contexto, quem é afetado e por que isso importa."
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Solução proposta
+      description: "Descreva o comportamento ou a experiência desejada."
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Critérios de aceite
+      description: "Liste condições objetivas que permitirão validar a entrega."
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Referências e anexos
+      description: "Inclua links, imagens, protótipos ou documentação relevante."
+    validations:
+      required: false
