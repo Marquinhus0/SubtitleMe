@@ -285,4 +285,75 @@ describe('Sprint 11 — Optional Local Persistence & Recovery', () => {
       await s2.close();
     }
   });
+
+  it('persists, recovers across restarts, and deletes .ass and .ssa local tracks (INTERNAL_FILE_RE regression)', () => {
+    const dataDir = createTempDataDir();
+    const keyVault = new InMemoryKeyVault();
+
+    const sampleAss = `[Script Info]
+Title: Test ASS
+ScriptType: v4.00+
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,Persisted ASS cue.
+`;
+
+    const sampleSsa = `[Script Info]
+Title: Test SSA
+ScriptType: v4.00
+
+[V4 Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Arial,20,16777215,255,0,0,0,0,1,2,2,2,10,10,10,0,1
+
+[Events]
+Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: Marked=0,0:00:01.00,0:00:03.50,Default,,0000,0000,0000,,Persisted SSA cue.
+`;
+
+    const p1 = new CompanionPersistence({ enabled: true, dataDir, keyVault });
+    const store1 = new CompanionSubtitleStore({ persistence: p1 });
+
+    const upAss = validateCompanionUpload({
+      contentId: 'tt1254207',
+      language: 'en',
+      filename: 'track.ass',
+      content: sampleAss,
+    });
+    const upSsa = validateCompanionUpload({
+      contentId: 'tt1254207',
+      language: 'pt-BR',
+      filename: 'track.ssa',
+      content: sampleSsa,
+    });
+    expect(upAss.ok && upSsa.ok).toBe(true);
+    if (!upAss.ok || !upSsa.ok) return;
+
+    const sAss = store1.upsert(upAss.value);
+    const sSsa = store1.upsert(upSsa.value);
+
+    const filesAfterSave = readdirSync(dataDir);
+    expect(filesAfterSave.some((f) => f.endsWith('.ass'))).toBe(true);
+    expect(filesAfterSave.some((f) => f.endsWith('.ssa'))).toBe(true);
+
+    // Restart recovery must accept both .ass and .ssa internal files
+    const p2 = new CompanionPersistence({ enabled: true, dataDir, keyVault });
+    const store2 = new CompanionSubtitleStore({ persistence: p2 });
+    expect(store2.count()).toBe(2);
+    expect(p2.getStatus().recoveredCount).toBe(2);
+    expect(p2.getStatus().corruptedSkippedCount).toBe(0);
+    expect(store2.findByContentAndLanguage('tt1254207', 'en')?.format).toBe('ass');
+    expect(store2.findByContentAndLanguage('tt1254207', 'pt-BR')?.format).toBe('ssa');
+
+    // Deletion must remove encrypted .ass and .ssa files from disk too
+    expect(store2.removeById(sAss.id)).toBe(true);
+    expect(store2.removeById(sSsa.id)).toBe(true);
+    const filesAfterDelete = readdirSync(dataDir);
+    expect(filesAfterDelete.some((f) => f.endsWith('.ass') || f.endsWith('.ssa'))).toBe(false);
+  });
 });

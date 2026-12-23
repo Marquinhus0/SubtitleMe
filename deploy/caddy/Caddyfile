@@ -1,0 +1,74 @@
+{
+	admin off
+}
+
+{$ADDON_DOMAIN:addon.example.com} {
+	encode gzip zstd
+
+	# Baseline security headers
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Never trust client-supplied internal border or Referer headers anywhere
+	request_header -X-SubtitleMe-Border-Auth
+	request_header -Referer
+
+	# Redact Stremio profile tokens (/u/<token>), query secrets, and strip sensitive headers from access logs
+	log {
+		format filter {
+			fields {
+				request>uri regexp "(/u/)[^/?#]+" "/u/[REDACTED_PROFILE_TOKEN]"
+				request>uri regexp "([?&](?:api_key|apiKey|subdlApiKey|bearerToken|token|secret|password|kek)=)[^&#]+" "${1}[REDACTED]"
+				request>headers>Referer delete
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>X-Subtitleme-Token delete
+				request>headers>X-SubtitleMe-Token delete
+				request>headers>X-Subtitleme-Border-Auth delete
+				request>headers>X-SubtitleMe-Border-Auth delete
+			}
+			wrap json
+		}
+	}
+
+	route {
+		# Block internal readiness & local-only Companion endpoints at the public edge
+		@blocked path /ready /companion/health /companion/storage /companion/storage/* /companion/subtitles /companion/subtitles/* /companion/preview
+		handle @blocked {
+			respond "Not found" 404
+		}
+
+		# Private Phase-1 border authentication ONLY for Studio UI and configuration routes
+		@admin path / /configure /companion/settings /companion/opensubtitles /companion/opensubtitles/test /companion/install-url /companion/session/revoke /companion/profiles /companion/profiles/*
+		handle @admin {
+			basic_auth {
+				{$CADDY_ADMIN_USER:admin} {$CADDY_ADMIN_PASSWORD_HASH}
+			}
+
+			header {
+				X-Frame-Options "DENY"
+				Cache-Control "no-store"
+			}
+
+			reverse_proxy addon:7000 {
+				header_up X-SubtitleMe-Border-Auth {file./run/secrets/cloud_admin_border_secret}
+			}
+		}
+
+		# Public Stremio protocol & opaque generated subtitle delivery routes (NO Basic Auth challenge)
+		@stremio_public path /manifest.json /*/manifest.json /u/*/manifest.json /subtitles/* /*/subtitles/* /u/*/subtitles/* /generated/* /health
+		handle @stremio_public {
+			reverse_proxy addon:7000 {
+				header_up -X-SubtitleMe-Border-Auth
+			}
+		}
+
+		handle {
+			respond "Not found" 404
+		}
+	}
+}
