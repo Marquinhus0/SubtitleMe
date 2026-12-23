@@ -67,6 +67,15 @@
 			}
 		}
 
+		# Multi-segment Stremio subtitle routes (/u/:token/subtitles/:type/:id(.json|/:extra.json) and legacy /:config/subtitles/...)
+		# Explicit path_regexp avoids Caddy `path` matcher's single-segment limit when combining multiple `*` wildcards.
+		@stremio_subtitles_regex path_regexp stremio_subtitles ^/(?:u/[^/]+|[^/]+)/subtitles/(?:movie|series)/[^/]+(?:/[^/]+)?\.json$
+		handle @stremio_subtitles_regex {
+			reverse_proxy addon:7000 {
+				header_up -X-SubtitleMe-Border-Auth
+			}
+		}
+
 		handle {
 			respond "Not found" 404
 		}

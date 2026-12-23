@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import { resolve } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CloudProfileService } from '../src/cloud/cloud-profile-service.js';
@@ -540,5 +542,81 @@ describe('Sprint 32.4 — End-to-End KEK Operational Rotation & Diagnostic Log S
     expect(clean).not.toContain('subdlSecretKey');
     expect(clean).toContain('/u/[REDACTED_PROFILE_TOKEN]/subtitles/');
     expect(clean).toContain('postgresql://[REDACTED]@postgres:5432/subtitleme');
+  });
+
+  it('matches multi-segment /u/:token/subtitles/* routes in Caddyfile and enforces 401 on invalid tokens in Node', async () => {
+    const caddyfile = readFileSync(resolve(process.cwd(), 'deploy/caddy/Caddyfile'), 'utf8');
+
+    // Confirm deterministic route ordering: @blocked -> @admin -> @stremio_public -> @stremio_subtitles_regex
+    const blockedIdx = caddyfile.indexOf('handle @blocked');
+    const adminIdx = caddyfile.indexOf('handle @admin');
+    const publicIdx = caddyfile.indexOf('handle @stremio_public');
+    const regexIdx = caddyfile.indexOf('handle @stremio_subtitles_regex');
+    expect(blockedIdx).toBeGreaterThan(-1);
+    expect(adminIdx).toBeGreaterThan(blockedIdx);
+    expect(publicIdx).toBeGreaterThan(adminIdx);
+    expect(regexIdx).toBeGreaterThan(publicIdx);
+
+    const match = caddyfile.match(
+      /@stremio_subtitles_regex\s+path_regexp\s+stremio_subtitles\s+(\S+)/,
+    );
+    expect(match?.[1]).toBeDefined();
+    const subtitlesRegex = new RegExp(match?.[1] ?? '');
+
+    // Matches Stremio multi-segment movie/series subtitle paths (with and without extra segment)
+    expect(subtitlesRegex.test('/u/st_TestInvalidToken123456/subtitles/movie/tt0133093.json')).toBe(
+      true,
+    );
+    expect(
+      subtitlesRegex.test('/u/st_TestInvalidToken123456/subtitles/series/tt0944947:1:1.json'),
+    ).toBe(true);
+    expect(
+      subtitlesRegex.test('/u/st_TestInvalidToken123456/subtitles/movie/tt0133093/videoHash=abc.json'),
+    ).toBe(true);
+    // Rejects non-subtitle / admin / internal paths
+    expect(subtitlesRegex.test('/configure')).toBe(false);
+    expect(subtitlesRegex.test('/ready')).toBe(false);
+    expect(subtitlesRegex.test('/companion/health')).toBe(false);
+    expect(subtitlesRegex.test('/u/st_TestInvalidToken123456/subtitles/catalog/tt0133093.json')).toBe(
+      false,
+    );
+
+    // Confirm Node server returns 401 (never 404) for invalid token on both manifest and multi-segment subtitles
+    const db = new InMemoryPostgresExecutor();
+    await new PgMigrationRunner(db, CLOUD_MIGRATIONS).migrateUp();
+    const service = new CloudProfileService({
+      repositories: createPgCloudRepositories(db),
+      cipher: new EnvelopeCipher(
+        new StaticCloudKekProvider({ activeKeyId: 'kek-v1', activeKeyRaw: randomBytes(32).toString('hex') }),
+      ),
+    });
+    const server = await startStremioAddonServer({
+      mode: 'cloud',
+      host: '127.0.0.1',
+      port: 0,
+      publicBaseUrl: 'https://cloud.subtitleme.test',
+      cloudAdminBorderSecret: randomBytes(32).toString('hex'),
+      cloudProfileService: service,
+    });
+    servers.push(server);
+
+    const invalidToken = 'st_InvalidProfileTokenCheck999999';
+    expect(
+      (await fetch(`http://127.0.0.1:${server.port}/u/${invalidToken}/manifest.json`)).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${server.port}/u/${invalidToken}/subtitles/movie/tt0133093.json`,
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${server.port}/u/${invalidToken}/subtitles/series/tt0944947:1:1.json`,
+        )
+      ).status,
+    ).toBe(401);
   });
 });
