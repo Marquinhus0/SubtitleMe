@@ -1,0 +1,144 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    stop_grace_period: 15s
+    networks:
+      - internal
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-subtitleme}
+      POSTGRES_USER: ${PGUSER:-subtitleme}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-subtitleme} -d ${PGDATABASE:-subtitleme}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: 512m
+    mem_reservation: 128m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  addon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "7000"
+    networks:
+      - internal
+    environment:
+      NODE_ENV: production
+      SERVER_MODE: cloud
+      BIND_HOST: 0.0.0.0
+      PORT: "7000"
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://addon.example.com}
+      SUBTITLEME_PERSISTENCE: "1"
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${PGDATABASE:-subtitleme}
+      PGUSER: ${PGUSER:-subtitleme}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      CLOUD_KEK_FILE: /run/secrets/subtitleme_kek
+      CLOUD_KEK_ID: ${CLOUD_KEK_ID:-kek-v1}
+      CLOUD_OWNER_EMAIL: ${CLOUD_OWNER_EMAIL:-owner@subtitleme.local}
+      CLOUD_OWNER_NAME: ${CLOUD_OWNER_NAME:-Owner}
+      OPENSUBTITLES_V3_ENABLED: ${OPENSUBTITLES_V3_ENABLED:-1}
+      OPENSUBTITLES_ENABLED: ${OPENSUBTITLES_ENABLED:-0}
+      SUBDL_ENABLED: ${SUBDL_ENABLED:-0}
+      CLOUD_ADMIN_BORDER_SECRET_FILE: /run/secrets/cloud_admin_border_secret
+    secrets:
+      - cloud_admin_border_secret
+      - postgres_password
+      - subtitleme_kek
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:7000/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 512m
+    mem_reservation: 128m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      addon:
+        condition: service_healthy
+    ports:
+      - "${CADDY_HTTP_HOST_PORT:-80}:80"
+      - "${CADDY_HTTPS_HOST_PORT:-443}:443"
+      - "${CADDY_HTTPS_HOST_PORT:-443}:443/udp"
+    networks:
+      - edge
+      - internal
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    secrets:
+      - cloud_admin_border_secret
+    environment:
+      ADDON_DOMAIN: ${ADDON_DOMAIN:-addon.example.com}
+      CADDY_ADMIN_USER: ${CADDY_ADMIN_USER:-admin}
+      CADDY_ADMIN_PASSWORD_HASH: ${CADDY_ADMIN_PASSWORD_HASH:?Set CADDY_ADMIN_PASSWORD_HASH generated via caddy hash-password}
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+
+volumes:
+  pg_data:
+  caddy_data:
+  caddy_config:
+
+secrets:
+  cloud_admin_border_secret:
+    file: ./deploy/secrets/cloud_admin_border_secret
+  postgres_password:
+    file: ./deploy/secrets/postgres_password
+  subtitleme_kek:
+    file: ./deploy/secrets/subtitleme_kek

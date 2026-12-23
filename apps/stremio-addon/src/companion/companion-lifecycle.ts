@@ -1,23 +1,24 @@
 import net from 'node:net';
+import { resolveBindHost, type ServerMode } from '../config/server-runtime';
 import type { RunningStremioAddonServer } from '../server/server';
-import { assertLoopbackHost } from './companion-config';
 
 export interface PortCheckResult {
   readonly available: boolean;
   readonly port: number;
-  readonly host: '127.0.0.1';
+  readonly host: string;
   readonly reason?: string;
 }
 
 /**
- * Probes whether a port is free on `127.0.0.1` before launching the server,
- * returning a human-readable diagnostic message when already bound.
+ * Probes whether a port is free on the configured bind host before launching the server,
+ * enforcing loopback-only `127.0.0.1` in `companion` mode and allowing explicit cloud bind hosts.
  */
 export async function checkPortAvailable(
   port: number,
   host: string = '127.0.0.1',
+  mode: ServerMode = 'companion',
 ): Promise<PortCheckResult> {
-  const safeHost = assertLoopbackHost(host);
+  const safeHost = resolveBindHost(mode, host);
   if (port === 0) {
     return { available: true, port: 0, host: safeHost };
   }

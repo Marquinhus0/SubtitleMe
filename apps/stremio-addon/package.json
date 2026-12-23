@@ -13,6 +13,10 @@
     "@subtitleme/shared-types": "workspace:*",
     "@subtitleme/subtitle-core": "workspace:*",
     "@subtitleme/subtitle-parser": "workspace:*",
+    "pg": "^8.23.1",
     "stremio-addon-sdk": "^1.6.10"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }

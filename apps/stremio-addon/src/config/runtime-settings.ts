@@ -1,6 +1,6 @@
 import type { CompanionPersistence } from '../companion/companion-persistence';
 
-const ALLOWED_KEYS = [
+export const ALLOWED_SETTING_KEYS = [
   'primaryLanguage',
   'secondaryLanguage',
   'primaryOffsetMs',
@@ -20,6 +20,8 @@ const ALLOWED_KEYS = [
   'pairCount',
   'revealMs',
 ] as const;
+
+const ALLOWED_KEYS = ALLOWED_SETTING_KEYS;
 
 export const SETTINGS_ENCRYPTED_FILENAME = 'settings.enc.json';
 export const SETTINGS_LEGACY_FILENAME = 'settings.json';

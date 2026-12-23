@@ -1,0 +1,110 @@
+name: Cloud Persistence & Docker Stack Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - validation/sprint-32-cloud
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-and-unit-validation:
+    name: PostgreSQL 17 Real Integration & Test Suite
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: subtitleme
+          POSTGRES_PASSWORD: ci_ephemeral_pg_password
+          POSTGRES_DB: subtitleme_test
+        options: >-
+          --health-cmd "pg_isready -U subtitleme -d subtitleme_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 54329:5432
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Ensure launcher scripts are executable
+        run: chmod +x apps/stremio-addon/bin/start-companion.sh scripts/validate-cloud-docker.sh
+
+      - name: Typecheck, lint & build
+        run: |
+          pnpm -r --if-present typecheck
+          ./node_modules/.bin/eslint apps packages tests scripts
+          pnpm --filter @subtitleme/stremio-addon build
+
+      - name: Run full Vitest suite including Real PostgreSQL 17 integration
+        env:
+          SUBTITLEME_TEST_DATABASE_URL: postgresql://subtitleme:ci_ephemeral_pg_password@127.0.0.1:54329/subtitleme_test
+        run: ./node_modules/.bin/vitest run
+
+  docker-compose-and-caddy-https:
+    name: Docker Compose, PostgreSQL 17 & Caddy Local HTTPS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run full Docker Compose, PostgreSQL 17 & Caddy HTTPS validation
+        run: |
+          chmod +x scripts/validate-cloud-docker.sh
+          openssl rand -hex 32 | tr -d '\r\n' > deploy/secrets/cloud_admin_border_secret
+          openssl rand -hex 32 | tr -d '\r\n' > deploy/secrets/postgres_password
+          openssl rand -base64 32 | tr -d '\r\n' > deploy/secrets/subtitleme_kek
+          chmod 400 deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
+          # Standalone Docker Compose bind-mounts file secrets preserving host UID/GID/mode.
+          # The addon container runs as non-root `node` (UID 1000 / GID 1000).
+          sudo chown 1000:1000 deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
+
+          CI_ADMIN_PASSWORD="$(openssl rand -hex 12)"
+          HASH="$(docker run --rm caddy:2-alpine caddy hash-password --plaintext "$CI_ADMIN_PASSWORD")"
+
+          # Single-quote bcrypt hash so Compose .env parser does not expand $2a/$14 tokens.
+          # Use non-conflicting host ports in CI (runner hosts may bind port 443/tcp);
+          # Caddy continues listening internally on ports 80 and 443.
+          cat <<EOF > .env
+          ADDON_DOMAIN=localhost
+          PUBLIC_BASE_URL=https://localhost:8443
+          CADDY_HTTP_HOST_PORT=8080
+          CADDY_HTTPS_HOST_PORT=8443
+          CADDY_ADMIN_USER=admin
+          CADDY_ADMIN_PASSWORD_HASH='$HASH'
+          PGDATABASE=subtitleme
+          PGUSER=subtitleme
+          EOF
+
+          CADDY_HTTP_HOST_PORT=8080 CADDY_HTTPS_HOST_PORT=8443 CADDY_TEST_ADMIN_PASSWORD="$CI_ADMIN_PASSWORD" bash ./scripts/validate-cloud-docker.sh
+
+      - name: Collect redacted service log summary
+        if: always()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --tail=40 addon caddy postgres 2>&1 \
+            | sed -E 's/st_[A-Za-z0-9_-]+/[REDACTED_TOKEN]/g; s/DUMMY_CI_SUBDL_KEY[^" ]*/[REDACTED_TEST_SECRET]/g' || true
+
+      - name: Tear down stack and clean ephemeral secrets
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
+          sudo rm -f .env deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek

@@ -1,8 +1,10 @@
 import { DEFAULT_ADDON_CONFIG, STREMIO_SUPPORTED_LANGUAGES } from '../config/addon-config';
+import type { ServerMode } from '../config/server-runtime';
 
 export interface ConfigurePageOptions {
   readonly baseUrl: string;
   readonly sessionToken: string;
+  readonly mode?: ServerMode;
 }
 
 function escapeHtml(value: string): string {
@@ -20,8 +22,23 @@ function escapeHtml(value: string): string {
  * and dynamic 3-column bento controls.
  */
 export function renderConfigurePage(options: ConfigurePageOptions): string {
+  const mode: ServerMode = options.mode ?? 'companion';
+  const isCloudMode = mode === 'cloud';
   const safeBaseUrl = escapeHtml(options.baseUrl);
+  const safeDeepLinkBase = escapeHtml(options.baseUrl.replace(/^https?:\/\//i, 'stremio://'));
   const safeToken = escapeHtml(options.sessionToken);
+  const pageTitle = isCloudMode
+    ? 'SubtitleMe — Stremio Cloud Studio'
+    : 'SubtitleMe — Stremio Local Companion Studio';
+  const brandSub = isCloudMode
+    ? 'Motor Bilingue Dinâmico · Cloud'
+    : 'Motor Bilingue Dinâmico · 100% Local';
+  const initialStatusText = isCloudMode ? 'Cloud' : '127.0.0.1';
+  const offlineMessage = isCloudMode
+    ? '<strong>Servidor Cloud inacessível:</strong> verifique o container/proxy Caddy e recarregue a página.'
+    : '<strong>Servidor local desconectado:</strong> execute <code>.\\\\bin\\\\start-companion.cmd</code> e recarregue a página.';
+  const healthEndpoint = isCloudMode ? '/health' : '/companion/health';
+  const onlineLabel = isCloudMode ? 'Cloud Online' : 'Companion Online';
 
   const sortedLangs = [...STREMIO_SUPPORTED_LANGUAGES].sort((a, b) =>
     (a.labelPt ?? a.label).localeCompare(b.labelPt ?? b.label, 'pt-BR'),
@@ -44,8 +61,9 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="subtitleme-token" content="${safeToken}" />
-  <title>SubtitleMe — Stremio Local Companion Studio</title>
+  <title>${pageTitle}</title>
   <style>
     :root {
       --bg: #070B09;
@@ -347,20 +365,40 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         </div>
         <div>
           <div><span class="brand-name">SubtitleMe</span><span class="brand-tag">Studio</span></div>
-          <div class="brand-sub">Motor Bilingue Dinâmico · 100% Local</div>
+          <div class="brand-sub">${brandSub}</div>
         </div>
       </div>
 
       <div class="topbar-right">
         <div class="pill"><span class="dot ok"></span><span id="live-sync-text">Sincronizado Ao Vivo</span></div>
-        <div class="pill" id="companion-status"><span class="dot" id="status-dot"></span><span id="status-text">127.0.0.1</span></div>
+        <div class="pill" id="companion-status"><span class="dot" id="status-dot"></span><span id="status-text">${initialStatusText}</span></div>
         <div class="pill" id="stremio-status"><span class="dot" id="stremio-dot"></span><span id="stremio-text">Stremio</span></div>
       </div>
     </header>
 
     <div class="note-line" id="offline-banner" role="alert" style="display:none; margin-top:12px; border-left-color:var(--danger);">
-      <strong>Servidor local desconectado:</strong> execute <code>.\\bin\\start-companion.cmd</code> e recarregue a página.
+      ${offlineMessage}
     </div>
+
+    ${
+      isCloudMode
+        ? `<section class="thin-box" id="cloud-profiles-bar" style="margin-top:12px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span class="label" style="margin:0;">Perfil Cloud</span>
+        <select id="cloud-profile-select" style="width:auto; min-width:170px;"></select>
+        <input type="text" id="new-profile-name" placeholder="Novo perfil (ex: Sala)" style="width:170px;" maxlength="64" />
+        <button type="button" class="btn xs" id="create-profile-btn">+ Criar</button>
+        <button type="button" class="btn xs" id="delete-profile-btn" title="Excluir perfil selecionado">Excluir</button>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span class="help" id="profile-token-hint">Token Stremio: carregando...</span>
+        <button type="button" class="btn xs" id="rotate-profile-token-btn">Rotacionar Link</button>
+        <button type="button" class="btn xs" id="revoke-profile-token-btn">Revogar</button>
+        <span class="status-msg" id="cloud-profile-status" aria-live="polite"></span>
+      </div>
+    </section>`
+        : ''
+    }
 
     <!-- PALCO SUPERIOR: MONITOR WIDESCREEN + CONEXÃO STREMIO -->
     <section class="stage-grid">
@@ -405,12 +443,12 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
 
         <div>
           <div class="dock-actions">
-            <a class="btn emerald" id="open-stremio-btn" href="${safeBaseUrl.replace(/^http:\/\//i, 'stremio://')}/manifest.json">Instalar no Stremio</a>
-            <a class="btn" id="open-web-btn" href="https://web.stremio.com/#/addons?addon=${encodeURIComponent(`${options.baseUrl}/manifest.json`)}" target="_blank" rel="noopener">Web</a>
+            <a class="btn emerald" id="open-stremio-btn" href="${safeDeepLinkBase}/manifest.json">Instalar no Stremio</a>
+            <a class="btn" id="open-web-btn" href="https://web.stremio.com/#/addons?addon=${encodeURIComponent(`${options.baseUrl}/manifest.json`)}" target="_blank" rel="noopener noreferrer">Web</a>
             <button type="button" class="btn" id="copy-url-btn">Copiar</button>
           </div>
           <div class="manifest-line" id="http-manifest-url" dir="ltr" style="margin-top:7px;">${safeBaseUrl}/manifest.json</div>
-          <div id="stremio-deep-link" hidden>${safeBaseUrl.replace(/^http:\/\//i, 'stremio://')}/manifest.json</div>
+          <div id="stremio-deep-link" hidden>${safeDeepLinkBase}/manifest.json</div>
           <div class="status-msg" id="install-status" aria-live="polite" style="margin-top:4px;"></div>
         </div>
       </div>
@@ -578,11 +616,14 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
           <label class="toggle-line">
             <div>
               <strong>Subtitle Sync</strong>
-              <div class="help" id="sync-rec-box">Sincronia por frame · <a href="https://subtitlesync.stream/" target="_blank" rel="noopener">subtitlesync.stream ↗</a></div>
+              <div class="help" id="sync-rec-box">Sincronia por frame · <a href="https://subtitlesync.stream/" target="_blank" rel="noopener noreferrer">subtitlesync.stream ↗</a></div>
             </div>
             <input type="checkbox" id="subsync-toggle" />
           </label>
-          <input type="password" id="subsync-url" dir="ltr" placeholder="Cole https://.../manifest.json" autocomplete="off" spellcheck="false" />
+          <div style="display:flex; gap:6px; align-items:center;">
+            <input type="password" id="subsync-url" dir="ltr" placeholder="Cole https://.../manifest.json" autocomplete="off" spellcheck="false" />
+            <button type="button" class="btn xs" id="clear-subsync-url-btn" hidden>Remover</button>
+          </div>
         </div>
 
         <div class="thin-box">
@@ -598,7 +639,23 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
               <strong>OpenSubtitles REST v1 (Hash)</strong>
               <input type="checkbox" id="os-v1-toggle" />
             </label>
-            <input type="password" id="os-api-key" dir="ltr" placeholder="API Key v1 (opcional)" autocomplete="off" />
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="password" id="os-api-key" dir="ltr" placeholder="API Key v1 (opcional)" autocomplete="off" spellcheck="false" />
+              <button type="button" class="btn xs" id="clear-os-key-btn" hidden>Remover</button>
+            </div>
+          </div>
+          <div style="border-top:1px solid var(--hairline); padding-top:7px;">
+            <label class="toggle-line" style="margin-bottom:6px;">
+              <div>
+                <strong>SubDL API v1 (BYOK)</strong>
+                <div class="help">Chave própria protegida por perfil</div>
+              </div>
+              <input type="checkbox" id="subdl-toggle" />
+            </label>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="password" id="subdl-api-key" dir="ltr" placeholder="API Key SubDL (opcional)" autocomplete="off" spellcheck="false" />
+              <button type="button" class="btn xs" id="clear-subdl-key-btn" hidden>Remover</button>
+            </div>
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
             <button type="button" class="btn xs" id="save-os-btn">Salvar Motores</button>
@@ -651,6 +708,8 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
     (function () {
       const tokenMeta = document.querySelector('meta[name="subtitleme-token"]');
       const sessionToken = tokenMeta ? tokenMeta.getAttribute('content') || '' : '';
+      const isCloudMode = ${isCloudMode ? 'true' : 'false'};
+      let activeProfileId = '';
 
       let selectedPrimaryColor = '#FFFFFF';
       let selectedSecondaryColor = '#34D399';
@@ -680,11 +739,18 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
 
       function authHeaders(isMutation) {
         const h = { 'X-SubtitleMe-Token': sessionToken };
+        if (activeProfileId) {
+          h['X-SubtitleMe-Profile-Id'] = activeProfileId;
+        }
         if (isMutation) {
           h['Content-Type'] = 'application/json';
           h['X-SubtitleMe-CSRF'] = '1';
         }
         return h;
+      }
+
+      function profileQuerySuffix() {
+        return activeProfileId ? ('?profileId=' + encodeURIComponent(activeProfileId)) : '';
       }
 
       function getRadio(name, fallback) {
@@ -911,11 +977,11 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         const text = document.getElementById('status-text');
         const offline = document.getElementById('offline-banner');
         try {
-          const res = await fetch('/companion/health');
+          const res = await fetch('${healthEndpoint}');
           const data = await res.json();
           if (res.ok && data.ok) {
             dot.className = 'dot ok';
-            text.textContent = 'Companion Online';
+            text.textContent = '${onlineLabel}';
             offline.style.display = 'none';
           } else {
             dot.className = 'dot err';
@@ -942,44 +1008,117 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         }
       }
 
+      async function refreshCloudProfiles(preferredId) {
+        if (!isCloudMode) return;
+        const select = document.getElementById('cloud-profile-select');
+        const deleteBtn = document.getElementById('delete-profile-btn');
+        if (!select) return;
+        const res = await fetch('/companion/profiles', { headers: authHeaders(false) });
+        if (!res.ok) return;
+        const data = await res.json();
+        const profiles = Array.isArray(data.profiles) ? data.profiles : [];
+        if (preferredId && profiles.some((p) => p.id === preferredId)) {
+          activeProfileId = preferredId;
+        } else if (!activeProfileId || !profiles.some((p) => p.id === activeProfileId)) {
+          activeProfileId = data.activeProfileId || (profiles[0] && profiles[0].id) || '';
+        }
+        select.innerHTML = '';
+        profiles.forEach((p) => {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = p.isDefault ? (p.name + ' (Padrão)') : p.name;
+          if (p.id === activeProfileId) opt.selected = true;
+          select.appendChild(opt);
+        });
+        if (deleteBtn) deleteBtn.disabled = profiles.length <= 1;
+        await refreshProfileTokensHint();
+      }
+
+      async function refreshProfileTokensHint() {
+        if (!isCloudMode || !activeProfileId) return;
+        const hintEl = document.getElementById('profile-token-hint');
+        if (!hintEl) return;
+        const res = await fetch('/companion/profiles/' + encodeURIComponent(activeProfileId) + '/tokens', {
+          headers: authHeaders(false),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const active = (data.tokens || []).find((t) => !t.revokedAt);
+        hintEl.textContent = active
+          ? ('Token Stremio: ' + active.tokenHint + ' (ativo)')
+          : 'Token Stremio: nenhum token ativo';
+      }
+
+      function showIssuedProfileUrls(data) {
+        if (data.httpManifestUrl && data.stremioDeepLink) {
+          document.getElementById('http-manifest-url').textContent = data.httpManifestUrl;
+          document.getElementById('stremio-deep-link').textContent = data.stremioDeepLink;
+          document.getElementById('open-stremio-btn').setAttribute('href', data.stremioDeepLink);
+          document.getElementById('open-web-btn').setAttribute(
+            'href',
+            'https://web.stremio.com/#/addons?addon=' + encodeURIComponent(data.httpManifestUrl)
+          );
+        }
+      }
+
       async function refreshOpenSubtitles() {
-        const res = await fetch('/companion/opensubtitles', { headers: authHeaders(false) });
+        const res = await fetch('/companion/opensubtitles' + profileQuerySuffix(), { headers: authHeaders(false) });
         if (!res.ok) return;
         const data = await res.json();
         if (data.subtitleSync) {
           document.getElementById('subsync-toggle').checked = Boolean(data.subtitleSync.enabled);
-          if (data.subtitleSync.hasUrl) {
-            document.getElementById('subsync-url').placeholder = '✓ Subtitle Sync ativo (cole nova URL para trocar)';
-          }
+          document.getElementById('subsync-url').placeholder = data.subtitleSync.hasUrl
+            ? '✓ Subtitle Sync ativo (cole nova URL para trocar)'
+            : 'Cole https://.../manifest.json';
+          const clrSync = document.getElementById('clear-subsync-url-btn');
+          if (clrSync) clrSync.hidden = !data.subtitleSync.hasUrl;
         }
         if (data.v3) document.getElementById('os-v3-toggle').checked = Boolean(data.v3.enabled);
         if (data.v1) {
           document.getElementById('os-v1-toggle').checked = Boolean(data.v1.enabled);
-          if (data.v1.hasApiKey) {
-            document.getElementById('os-api-key').placeholder = '✓ API Key v1 ativa (cole nova para trocar)';
-          }
+          document.getElementById('os-api-key').placeholder = data.v1.hasApiKey
+            ? '✓ API Key v1 ativa (cole nova para trocar)'
+            : 'API Key v1 (opcional)';
+          const clrOs = document.getElementById('clear-os-key-btn');
+          if (clrOs) clrOs.hidden = !data.v1.hasApiKey;
+        }
+        if (data.subdl) {
+          document.getElementById('subdl-toggle').checked = Boolean(data.subdl.enabled);
+          document.getElementById('subdl-api-key').placeholder = data.subdl.hasApiKey
+            ? '✓ API Key SubDL ativa (cole nova para trocar)'
+            : 'API Key SubDL (opcional)';
+          const clrSubdl = document.getElementById('clear-subdl-key-btn');
+          if (clrSubdl) clrSubdl.hidden = !data.subdl.hasApiKey;
         }
         renderPreview();
       }
 
-      async function saveSources() {
+      async function saveSources(overrides) {
         const statusEl = document.getElementById('os-status');
         statusEl.className = 'status-msg';
         const syncVal = document.getElementById('subsync-url').value.trim();
         const keyVal = document.getElementById('os-api-key').value.trim();
+        const subdlKeyVal = document.getElementById('subdl-api-key').value.trim();
 
         if (syncVal.length > 0) document.getElementById('subsync-toggle').checked = true;
         if (keyVal.length > 0) document.getElementById('os-v1-toggle').checked = true;
+        if (subdlKeyVal.length > 0) document.getElementById('subdl-toggle').checked = true;
 
         const payload = {
+          ...(activeProfileId ? { profileId: activeProfileId } : {}),
           subtitleSyncEnabled: document.getElementById('subsync-toggle').checked,
           v1Enabled: document.getElementById('os-v1-toggle').checked,
           v3Enabled: document.getElementById('os-v3-toggle').checked,
+          subdlEnabled: document.getElementById('subdl-toggle').checked,
         };
         if (syncVal.length > 0) payload.subtitleSyncUrl = syncVal;
         if (keyVal.length > 0) payload.apiKey = keyVal;
+        if (subdlKeyVal.length > 0) payload.subdlApiKey = subdlKeyVal;
+        if (overrides && typeof overrides === 'object') {
+          Object.assign(payload, overrides);
+        }
 
-        const res = await fetch('/companion/opensubtitles', {
+        const res = await fetch('/companion/opensubtitles' + profileQuerySuffix(), {
           method: 'POST',
           headers: authHeaders(true),
           body: JSON.stringify(payload),
@@ -992,18 +1131,29 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         }
         document.getElementById('subsync-url').value = '';
         document.getElementById('os-api-key').value = '';
+        document.getElementById('subdl-api-key').value = '';
         const active = [];
         if (data.subtitleSync && data.subtitleSync.enabled) active.push('Sync');
         if (data.v3 && data.v3.enabled) active.push('v3');
         if (data.v1 && data.v1.enabled) active.push('v1');
+        if (data.subdl && data.subdl.enabled) active.push('SubDL');
         statusEl.textContent = active.length ? '✓ ' + active.join(' + ') : 'Desativado';
         await refreshOpenSubtitles();
         return true;
       }
 
-      document.getElementById('save-os-btn').addEventListener('click', saveSources);
-      ['subsync-toggle', 'os-v1-toggle', 'os-v3-toggle'].forEach((id) => {
-        document.getElementById(id).addEventListener('change', saveSources);
+      document.getElementById('save-os-btn').addEventListener('click', () => saveSources());
+      ['subsync-toggle', 'os-v1-toggle', 'os-v3-toggle', 'subdl-toggle'].forEach((id) => {
+        document.getElementById(id).addEventListener('change', () => saveSources());
+      });
+      document.getElementById('clear-subsync-url-btn').addEventListener('click', () => {
+        saveSources({ subtitleSyncEnabled: false, subtitleSyncUrl: '' });
+      });
+      document.getElementById('clear-os-key-btn').addEventListener('click', () => {
+        saveSources({ v1Enabled: false, apiKey: '' });
+      });
+      document.getElementById('clear-subdl-key-btn').addEventListener('click', () => {
+        saveSources({ subdlEnabled: false, subdlApiKey: '' });
       });
 
       document.getElementById('subsync-url').addEventListener('input', () => {
@@ -1022,17 +1172,18 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         const grid = document.getElementById('probe-results');
         grid.style.display = 'grid';
         grid.innerHTML = '<div class="probe-box">Testando...</div>';
-        const res = await fetch('/companion/opensubtitles/test', {
+        const res = await fetch('/companion/opensubtitles/test' + profileQuerySuffix(), {
           method: 'POST',
           headers: authHeaders(true),
-          body: '{}',
+          body: JSON.stringify(activeProfileId ? { profileId: activeProfileId } : {}),
         });
         const data = await res.json();
         grid.innerHTML = '';
         [
           { title: 'Sync', enabled: data.subtitleSync?.enabled, ok: data.subtitleSync?.ok, detail: 'OK' },
           { title: 'OS v3', enabled: data.v3?.enabled, ok: data.v3?.ok, detail: 'OK' },
-          { title: 'OS v1', enabled: data.v1?.enabled, ok: data.v1?.ok, detail: String(data.v1?.status || '') }
+          { title: 'OS v1', enabled: data.v1?.enabled, ok: data.v1?.ok, detail: String(data.v1?.status || '') },
+          { title: 'SubDL', enabled: data.subdl?.enabled, ok: data.subdl?.ok, detail: String(data.subdl?.status || '') }
         ].forEach((it) => {
           const d = document.createElement('div');
           d.className = 'probe-box';
@@ -1043,12 +1194,14 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         });
       });
 
-      async function generateInstallUrls() {
+      async function generateInstallUrls(rotateToken) {
         const statusEl = document.getElementById('install-status');
         const pill = document.getElementById('live-sync-text');
         const orderVal = getRadio('topLine', 'primary-top');
 
         const settingsPayload = {
+          ...(activeProfileId ? { profileId: activeProfileId } : {}),
+          ...(rotateToken === true ? { rotateToken: true } : {}),
           primaryLanguage: document.getElementById('primary-lang').value,
           secondaryLanguage: document.getElementById('secondary-lang').value,
           primaryOffsetMs: String(document.getElementById('primary-offset').value || 0),
@@ -1068,7 +1221,7 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
           revealMs: getRadio('revealMs', '0'),
         };
 
-        const res = await fetch('/companion/install-url', {
+        const res = await fetch('/companion/install-url' + profileQuerySuffix(), {
           method: 'POST',
           headers: authHeaders(true),
           body: JSON.stringify(settingsPayload),
@@ -1081,45 +1234,52 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
           return;
         }
 
-        document.getElementById('http-manifest-url').textContent = data.httpManifestUrl;
-        document.getElementById('stremio-deep-link').textContent = data.stremioDeepLink;
-        document.getElementById('open-stremio-btn').setAttribute('href', data.stremioDeepLink);
-        document.getElementById('open-web-btn').setAttribute(
-          'href',
-          'https://web.stremio.com/#/addons?addon=' + encodeURIComponent(data.httpManifestUrl)
-        );
-
-        await fetch('/companion/settings', {
-          method: 'POST',
-          headers: authHeaders(true),
-          body: JSON.stringify(settingsPayload),
-        });
-        statusEl.className = 'status-msg';
-        statusEl.textContent = '✓ Ativo em tempo real no Stremio';
+        if (isCloudMode) {
+          if (data.tokenIssued && data.httpManifestUrl) {
+            showIssuedProfileUrls(data);
+            statusEl.className = 'status-msg';
+            statusEl.textContent = '✓ Novo link do perfil gerado (guarde agora — exibido apenas na criação/rotação)';
+          } else {
+            document.getElementById('http-manifest-url').textContent =
+              'Token ativo (' + (data.activeTokenHint || 'protegido') + ') — clique em "Rotacionar Link" para emitir novo URL';
+            statusEl.className = 'status-msg';
+            statusEl.textContent = '✓ Preferências salvas no perfil';
+          }
+          await refreshProfileTokensHint();
+        } else {
+          showIssuedProfileUrls(data);
+          await fetch('/companion/settings', {
+            method: 'POST',
+            headers: authHeaders(true),
+            body: JSON.stringify(settingsPayload),
+          });
+          statusEl.className = 'status-msg';
+          statusEl.textContent = '✓ Ativo em tempo real no Stremio';
+        }
         pill.textContent = 'Sincronizado Ao Vivo';
       }
 
       async function loadSavedSettings() {
         try {
-          const res = await fetch('/companion/settings', { headers: authHeaders(false) });
+          const res = await fetch('/companion/settings' + profileQuerySuffix(), { headers: authHeaders(false) });
           if (!res.ok) return;
           const data = await res.json();
-          if (!data.configured || !data.settings) return;
-          const s = data.settings;
+          if (!isCloudMode && (!data.configured || !data.settings)) return;
+          const s = data.settings || {};
           const setVal = (id, v) => { if (v !== undefined && document.getElementById(id)) document.getElementById(id).value = v; };
-          setVal('primary-lang', s.primaryLanguage);
-          setVal('secondary-lang', s.secondaryLanguage);
-          setVal('primary-offset', s.primaryOffsetMs);
-          setVal('secondary-offset', s.secondaryOffsetMs);
+          setVal('primary-lang', s.primaryLanguage || 'en');
+          setVal('secondary-lang', s.secondaryLanguage || 'pt-BR');
+          setVal('primary-offset', s.primaryOffsetMs || '0');
+          setVal('secondary-offset', s.secondaryOffsetMs || '0');
           setVal('secondary-style-select', s.secondaryStyle || 'italic');
           setVal('vertical-pos-select', s.verticalPosition || 'bottom');
           setVal('font-size-range', s.fontSize || '46');
           setVal('bg-style-select', s.backgroundStyle || 'outline');
-          if (s.order) setRadio('topLine', s.order);
-          if (s.learnSrc) setRadio('learnSrc', s.learnSrc);
-          if (s.nativeSrc) setRadio('nativeSrc', s.nativeSrc);
-          if (s.pairCount) setRadio('pairCount', s.pairCount);
-          if (s.revealMs) setRadio('revealMs', s.revealMs);
+          setRadio('topLine', s.order || 'primary-top');
+          setRadio('learnSrc', s.learnSrc || 'auto');
+          setRadio('nativeSrc', s.nativeSrc || 'auto');
+          setRadio('pairCount', s.pairCount || '3');
+          setRadio('revealMs', s.revealMs || '0');
           document.getElementById('auto-sync-toggle').checked = s.autoSync !== 'off' && s.autoSync !== 'false';
           selectedPrimaryColor = s.primaryColor || '#FFFFFF';
           selectedSecondaryColor = s.secondaryColor || '#34D399';
@@ -1133,7 +1293,94 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
         } catch {}
       }
 
-      document.getElementById('generate-url-btn').addEventListener('click', generateInstallUrls);
+      if (isCloudMode) {
+        const profileSelect = document.getElementById('cloud-profile-select');
+        const createBtn = document.getElementById('create-profile-btn');
+        const deleteBtn = document.getElementById('delete-profile-btn');
+        const rotateBtn = document.getElementById('rotate-profile-token-btn');
+        const revokeBtn = document.getElementById('revoke-profile-token-btn');
+        const profileStatus = document.getElementById('cloud-profile-status');
+
+        profileSelect?.addEventListener('change', async () => {
+          activeProfileId = profileSelect.value;
+          await loadSavedSettings();
+          await refreshOpenSubtitles();
+          await refreshProfileTokensHint();
+          await generateInstallUrls(false);
+        });
+
+        createBtn?.addEventListener('click', async () => {
+          const input = document.getElementById('new-profile-name');
+          const name = input.value.trim();
+          if (!name) return;
+          const res = await fetch('/companion/profiles', {
+            method: 'POST',
+            headers: authHeaders(true),
+            body: JSON.stringify({ name }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            profileStatus.className = 'status-msg error';
+            profileStatus.textContent = data.error || 'Erro ao criar perfil.';
+            return;
+          }
+          input.value = '';
+          activeProfileId = data.profile.id;
+          showIssuedProfileUrls(data);
+          await refreshCloudProfiles(activeProfileId);
+          await loadSavedSettings();
+          await refreshOpenSubtitles();
+          profileStatus.className = 'status-msg';
+          profileStatus.textContent = '✓ Perfil criado';
+        });
+
+        deleteBtn?.addEventListener('click', async () => {
+          if (!activeProfileId) return;
+          const res = await fetch('/companion/profiles/' + encodeURIComponent(activeProfileId), {
+            method: 'DELETE',
+            headers: authHeaders(true),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            profileStatus.className = 'status-msg error';
+            profileStatus.textContent = data.error || 'Erro ao remover perfil.';
+            return;
+          }
+          activeProfileId = '';
+          await refreshCloudProfiles();
+          await loadSavedSettings();
+          await refreshOpenSubtitles();
+          profileStatus.className = 'status-msg';
+          profileStatus.textContent = '✓ Perfil removido';
+        });
+
+        rotateBtn?.addEventListener('click', async () => {
+          await generateInstallUrls(true);
+          profileStatus.className = 'status-msg';
+          profileStatus.textContent = '✓ Token rotacionado';
+        });
+
+        revokeBtn?.addEventListener('click', async () => {
+          if (!activeProfileId) return;
+          const listRes = await fetch('/companion/profiles/' + encodeURIComponent(activeProfileId) + '/tokens', {
+            headers: authHeaders(false),
+          });
+          const listData = await listRes.json();
+          const active = (listData.tokens || []).find((t) => !t.revokedAt);
+          if (!active) return;
+          const revRes = await fetch(
+            '/companion/profiles/' + encodeURIComponent(activeProfileId) + '/tokens/' + encodeURIComponent(active.id) + '/revoke',
+            { method: 'POST', headers: authHeaders(true) },
+          );
+          if (revRes.ok) {
+            await refreshProfileTokensHint();
+            profileStatus.className = 'status-msg';
+            profileStatus.textContent = '✓ Token revogado';
+          }
+        });
+      }
+
+      document.getElementById('generate-url-btn').addEventListener('click', () => generateInstallUrls(false));
       document.getElementById('copy-url-btn').addEventListener('click', async () => {
         const url = document.getElementById('http-manifest-url').textContent || '';
         try {
@@ -1145,9 +1392,10 @@ export function renderConfigurePage(options: ConfigurePageOptions): string {
       });
 
       (async () => {
+        await refreshCloudProfiles();
         await loadSavedSettings();
         renderPreview();
-        await generateInstallUrls();
+        await generateInstallUrls(false);
       })();
       checkHealth();
       checkManifestReady();
