@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - validation/sprint-32-cloud
+      - integration/sprint-32-cloud
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
