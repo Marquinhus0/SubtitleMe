@@ -36,7 +36,7 @@ import { validateContentId, validateSubtitleFilename } from './companion-validat
 
 export const DEFAULT_MAX_PERSISTENCE_BYTES = 50 * 1024 * 1024; // 50 MB default quota
 const INDEX_FILENAME = 'index.json';
-const INTERNAL_FILE_RE = /^[a-f0-9-]{36}\.(srt|vtt)$/;
+const INTERNAL_FILE_RE = /^[a-f0-9-]{36}\.(srt|vtt|ass|ssa)$/;
 const TEMP_FILE_MARKER = '.tmp.';
 const INDEX_PURPOSE = 'index';
 

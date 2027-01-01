@@ -59,11 +59,12 @@ function shortProviderBadge(providerName: string | undefined): string {
 }
 
 export interface SubtitlesHandlerDeps {
-  settingsStore?: RuntimeSettingsStore;
+  settingsStore?: Pick<RuntimeSettingsStore, 'get' | 'isConfigured'>;
   sourceProvider?: SubtitleSourceProvider;
   discoveryOrchestrator?: SubtitleDiscoveryOrchestrator;
   fileService: SubtitleFileService;
   cacheMaxAgeSeconds?: number;
+  sessionScope?: string;
 }
 
 /**
@@ -133,6 +134,7 @@ export function createSubtitlesHandler(deps: SubtitlesHandlerDeps) {
           const notice = deps.fileService.generateNoticeSrt(
             `${identity.canonicalId}:${config.primaryLanguage}:${config.secondaryLanguage}`,
             `${missingLabel}.\nVerifique se outra fonte (Subtitle Sync / OpenSubtitles) possui legendas para este vídeo.`,
+            deps.sessionScope,
           );
 
           return {
@@ -171,7 +173,7 @@ export function createSubtitlesHandler(deps: SubtitlesHandlerDeps) {
             pair.primaryAsset,
             pair.secondaryAsset,
             effectiveConfig,
-            undefined,
+            deps.sessionScope,
             pair.syncAnchor,
           );
           const pBadge = shortProviderBadge(pair.primaryProvider);
@@ -277,7 +279,7 @@ export function createSubtitlesHandler(deps: SubtitlesHandlerDeps) {
         primaryAsset,
         secondaryAsset,
         { ...config, outputFormat: config.outputFormat === 'srt' ? 'srt' : 'vtt' },
-        undefined,
+        deps.sessionScope,
         syncAnchor,
       );
 
@@ -304,7 +306,7 @@ export function createSubtitlesHandler(deps: SubtitlesHandlerDeps) {
           primaryAsset,
           secondaryAsset,
           { ...config, outputFormat: 'ass' },
-          undefined,
+          deps.sessionScope,
           syncAnchor,
         );
         tracks.unshift({
@@ -322,6 +324,7 @@ export function createSubtitlesHandler(deps: SubtitlesHandlerDeps) {
           primaryAsset,
           secondaryAsset,
           { ...config, autoSync: false },
+          deps.sessionScope,
         );
         tracks.push({
           id: `subtitleme-raw-${rawDelivery.token}`,

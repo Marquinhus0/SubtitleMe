@@ -3,13 +3,20 @@ import stremioSdk from 'stremio-addon-sdk';
 const { addonBuilder, getRouter } = stremioSdk;
 import { createAddonManifest } from '../addon/manifest';
 import { createSubtitlesHandler } from '../addon/subtitles-handler';
+import type { CloudProfileService } from '../cloud/cloud-profile-service';
 import { CompanionAuth } from '../companion/companion-auth';
-import { assertLoopbackHost } from '../companion/companion-config';
 import {
   CompanionPersistence,
   type CompanionPersistenceOptions,
 } from '../companion/companion-persistence';
 import { CompanionSubtitleStore } from '../companion/companion-store';
+import {
+  createCloudAdminPolicy,
+  resolveBindHost,
+  validatePublicBaseUrl,
+  type CloudAdminAccessPolicy,
+  type ServerMode,
+} from '../config/server-runtime';
 import { GeneratedSubtitleCache } from '../delivery/generated-subtitle-cache';
 import { SubtitleFileService } from '../delivery/subtitle-file-service';
 import { RuntimeSettingsStore } from '../config/runtime-settings';
@@ -39,6 +46,20 @@ export interface StremioAddonServerOptions {
   port?: number;
   host?: string;
   baseUrl?: string;
+  /** Execution mode: `companion` (loopback 127.0.0.1 default) or `cloud` (container/reverse-proxy). */
+  mode?: ServerMode;
+  /** Required HTTPS public origin in `cloud` mode (e.g. https://addon.subtitleme.com). */
+  publicBaseUrl?: string;
+  /** Allows http://127.0.0.1 or http://localhost for local non-production cloud tests only. */
+  allowInsecureLocalPublicUrl?: boolean;
+  /** Shared secret injected by Caddy/edge proxy on authenticated `/configure` & admin requests in cloud mode. */
+  cloudAdminBorderSecret?: string;
+  /** Optional readiness hook invoked on `GET /ready`. */
+  readinessCheck?: () => { ok: boolean; reason?: string };
+  /** Optional cloud profile & persistence coordinator (enables isolated `/u/:profileToken/*` execution). */
+  cloudProfileService?: CloudProfileService;
+  /** Optional async cleanup callback executed during server graceful shutdown. */
+  onClose?: () => Promise<void> | void;
   /** Optional legacy single sourceProvider override (primarily for tests/fixtures). */
   sourceProvider?: SubtitleSourceProvider;
   /** Optional custom discovery providers (defaults to LocalDiscoveryProvider + opt-in external providers). */
@@ -62,7 +83,8 @@ export interface StremioAddonServerOptions {
 
 export interface RunningStremioAddonServer {
   readonly server: Server;
-  readonly host: '127.0.0.1';
+  readonly mode: ServerMode;
+  readonly host: string;
   readonly port: number;
   readonly baseUrl: string;
   readonly fileService: SubtitleFileService;
@@ -70,21 +92,39 @@ export interface RunningStremioAddonServer {
   readonly companionAuth: CompanionAuth;
   readonly persistence: CompanionPersistence;
   readonly discoveryOrchestrator: SubtitleDiscoveryOrchestrator;
+  readonly cloudProfileService?: CloudProfileService;
   close(): Promise<void>;
 }
 
 /**
- * Starts the local Stremio Addon + Local Companion HTTP server exclusively on `127.0.0.1`.
- * Combines the official `stremio-addon-sdk` router (`getRouter`) with `/configure`,
- * `/companion/*`, `/generated/:token.vtt`, and `/health`, backed by the Sprint 15.4
- * Subtitle Discovery Orchestrator (`LocalDiscoveryProvider` + opt-in external providers).
+ * Starts the Stremio Addon HTTP server in either:
+ * - `companion` mode (default): binds strictly to `127.0.0.1`, enabling Local Companion
+ *   file storage, `/configure`, and OS Key Vault persistence.
+ * - `cloud` mode: binds to configured `host` (default `0.0.0.0`), requires validated
+ *   `publicBaseUrl` (HTTPS in production), disables local Companion endpoints, and guards
+ *   `/configure` + admin config routes fail-closed behind reverse-proxy border authentication.
  */
 export async function startStremioAddonServer(
   options: StremioAddonServerOptions = {},
 ): Promise<RunningStremioAddonServer> {
-  const host = assertLoopbackHost(options.host);
+  const mode: ServerMode = options.mode ?? 'companion';
+  const host = resolveBindHost(mode, options.host);
   const requestedPort = options.port ?? 0;
   const cache = options.cache ?? new GeneratedSubtitleCache();
+
+  const cloudPublicBaseUrl =
+    mode === 'cloud'
+      ? validatePublicBaseUrl(options.publicBaseUrl ?? options.baseUrl, {
+          ...(options.allowInsecureLocalPublicUrl !== undefined
+            ? { allowHttpLoopback: options.allowInsecureLocalPublicUrl }
+            : {}),
+        })
+      : undefined;
+
+  const cloudAdmin: CloudAdminAccessPolicy | null =
+    cloudPublicBaseUrl !== undefined
+      ? createCloudAdminPolicy(cloudPublicBaseUrl, options.cloudAdminBorderSecret)
+      : null;
 
   const persistence =
     options.persistence ?? new CompanionPersistence(options.persistenceOptions ?? { enabled: false });
@@ -100,7 +140,7 @@ export async function startStremioAddonServer(
     });
   const companionAuth = options.companionAuth ?? new CompanionAuth();
 
-  // Build discovery providers: local Companion first, then opt-in external providers
+  // Build discovery providers: local Companion only in companion mode, then opt-in external providers
   const subtitleSyncAddon = new SubtitleSyncAddonProvider(
     options.subtitleSyncOptions ?? { enabled: false },
   );
@@ -113,17 +153,24 @@ export async function startStremioAddonServer(
   const subdlProvider = new SubdlDiscoveryProvider(options.subdlOptions ?? { enabled: false });
   const providers: SubtitleDiscoveryProvider[] = options.discoveryProviders
     ? [...options.discoveryProviders]
-    : [
-        new LocalDiscoveryProvider(companionStore),
-        subtitleSyncAddon,
-        openSubtitlesV1,
-        openSubtitlesV3,
-        subdlProvider,
-      ];
+    : mode === 'cloud'
+      ? [subtitleSyncAddon, openSubtitlesV1, openSubtitlesV3, subdlProvider]
+      : [
+          new LocalDiscoveryProvider(companionStore),
+          subtitleSyncAddon,
+          openSubtitlesV1,
+          openSubtitlesV3,
+          subdlProvider,
+        ];
   const discoveryOrchestrator = new SubtitleDiscoveryOrchestrator(providers);
 
-  // Base URL is finalized once the OS assigns an ephemeral port (when port === 0)
-  let resolvedBaseUrl = options.baseUrl ?? `http://${host}:${requestedPort}`;
+  if (mode === 'cloud' && options.cloudProfileService) {
+    await options.cloudProfileService.initializeOwner();
+  }
+
+  // Base URL uses validated PUBLIC_BASE_URL in cloud mode, or finalized ephemeral port in companion mode
+  let resolvedBaseUrl =
+    cloudPublicBaseUrl ?? options.baseUrl ?? `http://${host}:${requestedPort}`;
   let fileService = new SubtitleFileService({ baseUrl: resolvedBaseUrl, cache });
 
   const manifest = createAddonManifest();
@@ -192,13 +239,20 @@ export async function startStremioAddonServer(
     }
   }
 
+  // Wait until non-profile root route runs only with keyless public fallback when cloudProfileService is active
+  const rootOrchestrator =
+    mode === 'cloud' && options.cloudProfileService && !options.discoveryProviders
+      ? new SubtitleDiscoveryOrchestrator([openSubtitlesV3])
+      : discoveryOrchestrator;
+
   builder.defineSubtitlesHandler(async (args) => {
     const handler = createSubtitlesHandler({
-      settingsStore,
+      ...(mode === 'cloud' && options.cloudProfileService ? {} : { settingsStore }),
       ...(options.sourceProvider !== undefined
         ? { sourceProvider: options.sourceProvider }
-        : { discoveryOrchestrator }),
+        : { discoveryOrchestrator: rootOrchestrator }),
       fileService,
+      sessionScope: mode === 'cloud' && options.cloudProfileService ? 'public-default' : 'default',
     });
     const result = await handler(args);
     options.onSubtitleRequest?.({
@@ -217,6 +271,15 @@ export async function startStremioAddonServer(
       handleCustomRoutes(req, res, {
         fileService,
         getBaseUrl: () => resolvedBaseUrl,
+        mode,
+        cloudAdmin,
+        ...(options.cloudProfileService !== undefined
+          ? { cloudProfileService: options.cloudProfileService }
+          : {}),
+        ...(options.onSubtitleRequest !== undefined
+          ? { onSubtitleRequest: options.onSubtitleRequest }
+          : {}),
+        ...(options.readinessCheck !== undefined ? { readinessCheck: options.readinessCheck } : {}),
         companion: {
           auth: companionAuth,
           store: companionStore,
@@ -255,14 +318,17 @@ export async function startStremioAddonServer(
     });
   });
 
-  if (!options.baseUrl) {
+  if (mode === 'companion' && !options.baseUrl) {
     resolvedBaseUrl = `http://${host}:${actualPort}`;
     fileService = new SubtitleFileService({ baseUrl: resolvedBaseUrl, cache });
   }
-  companionAuth.registerAllowedPort(actualPort);
+  if (mode === 'companion') {
+    companionAuth.registerAllowedPort(actualPort);
+  }
 
   return {
     server,
+    mode,
     host,
     port: actualPort,
     baseUrl: resolvedBaseUrl,
@@ -271,14 +337,22 @@ export async function startStremioAddonServer(
     companionAuth,
     persistence,
     discoveryOrchestrator,
-    close(): Promise<void> {
+    ...(options.cloudProfileService !== undefined
+      ? { cloudProfileService: options.cloudProfileService }
+      : {}),
+    async close(): Promise<void> {
+      options.cloudProfileService?.clearAllRuntimes();
       persistence.dispose();
-      return new Promise((resolveClose, rejectClose) => {
+      cache.clear();
+      await new Promise<void>((resolveClose, rejectClose) => {
         server.close((err) => {
           if (err) rejectClose(err);
           else resolveClose();
         });
+        // Close idle keep-alive sockets immediately so container SIGTERM does not stall
+        server.closeIdleConnections?.();
       });
+      await options.onClose?.();
     },
   };
 }

@@ -1,5 +1,15 @@
 import { attachGracefulShutdown, checkPortAvailable } from './companion/companion-lifecycle';
 import { isDirectExecution } from './companion/entrypoint';
+import { CloudProfileService } from './cloud/cloud-profile-service';
+import { CLOUD_MIGRATIONS, PgMigrationRunner } from './cloud/migrations';
+import { PgDatabasePool } from './cloud/pg-pool';
+import { createPgCloudRepositories } from './cloud/pg-repositories';
+import { resolveBindHost, resolveServerMode } from './config/server-runtime';
+import { GeneratedSubtitleCache } from './delivery/generated-subtitle-cache';
+import { loadCloudKekProviderFromEnv } from './security/cloud-kek-provider';
+import { EnvelopeCipher } from './security/envelope-cipher';
+import { redactSensitiveData } from './security/log-redaction';
+import { resolveSecretFromFileOrEnv } from './security/mounted-secrets';
 import { startStremioAddonServer } from './server/server';
 
 export { createAddonManifest } from './addon/manifest';
@@ -12,6 +22,7 @@ export {
   CompanionAuth,
   type CompanionAuthOptions,
   type CompanionAuthResult,
+  type ScopedSessionSubject,
 } from './companion/companion-auth';
 export {
   COMPANION_LOOPBACK_HOST,
@@ -258,6 +269,27 @@ export {
   type UnsafeUrlErrorCode,
 } from './network/url-security';
 export {
+  CLOUD_BORDER_AUTH_HEADER,
+  MIN_BORDER_SECRET_BYTES,
+  authorizeCloudAdminBorderRequest,
+  createCloudAdminPolicy,
+  resolveBindHost,
+  resolveServerMode,
+  validateBorderAuthSecret,
+  validatePublicBaseUrl,
+  type CloudAdminAccessPolicy,
+  type CloudAdminAuthorizationResult,
+  type ServerMode,
+  type ServerRuntimeConfig,
+  type ValidatePublicBaseUrlOptions,
+} from './config/server-runtime';
+export {
+  MAX_MOUNTED_SECRET_BYTES,
+  readMountedSecretFile,
+  resolveSecretFromFileOrEnv,
+  type MountedSecretOptions,
+} from './security/mounted-secrets';
+export {
   startStremioAddonServer,
   type RunningStremioAddonServer,
   type StremioAddonServerOptions,
@@ -299,6 +331,81 @@ export {
   VaultUnavailableError,
   type KeyVault,
 } from './security/secret-vault';
+export {
+  CloudKekError,
+  DEFAULT_CLOUD_KEK_SECRET_PATH,
+  StaticCloudKekProvider,
+  loadCloudKekProviderFromEnv,
+  parseKekMaterial,
+  type CloudKekProvider,
+  type KekKeyMaterial,
+  type StaticCloudKekProviderOptions,
+} from './security/cloud-kek-provider';
+export {
+  CURRENT_ENVELOPE_VERSION,
+  EnvelopeCipher,
+  buildCredentialAad,
+  type CloudProviderId,
+  type CredentialAadContext,
+  type EncryptedCredentialEnvelope,
+} from './security/envelope-cipher';
+export {
+  DatabaseConfigurationError,
+  DatabaseExecutionError,
+  type SqlClient,
+  type SqlExecutor,
+  type SqlQueryResult,
+} from './cloud/db-types';
+export { PgDatabasePool, resolvePgPoolConfigFromEnv, type PgPoolOptions } from './cloud/pg-pool';
+export {
+  CLOUD_MIGRATIONS,
+  MigrationChecksumMismatchError,
+  PgMigrationRunner,
+  computeMigrationChecksum,
+  type AppliedMigrationRecord,
+  type CloudMigration,
+} from './cloud/migrations';
+export {
+  PROFILE_TOKEN_PREFIX,
+  buildProfileTokenHint,
+  generateOpaqueProfileToken,
+  hashProfileToken,
+  isValidOpaqueProfileTokenFormat,
+} from './cloud/profile-tokens';
+export {
+  createPgCloudRepositories,
+  sanitizeProfileSettingsObject,
+} from './cloud/pg-repositories';
+export {
+  CloudProfileService,
+  type CloudProfileProvidersSnapshot,
+  type CloudProfileServiceOptions,
+  type ProfileProviderRuntime,
+  type ProfileProviderUpdateInput,
+  type ResolvedProfileExecutionContext,
+} from './cloud/cloud-profile-service';
+export { redactSensitiveData } from './security/log-redaction';
+export type {
+  CloudPersistenceRepositories,
+  CloudProfile,
+  CloudProfileSettingsRecord,
+  CloudUser,
+  CredentialKeyVersionSummary,
+  DecryptedProviderConfig,
+  IssuedProfileToken,
+  KekRotationSummary,
+  OwnerBootstrapResult,
+  ProfileRepository,
+  ProfileSettingsRepository,
+  ProfileTokenRecord,
+  ProfileTokenRepository,
+  ProviderCredentialRepository,
+  ResolvedProfileTokenIdentity,
+  StoredProviderCredentialRecord,
+  UserRepository,
+  UserRole,
+  UserStatus,
+} from './cloud/repositories';
 
 const isDirectRun =
   typeof process !== 'undefined' && isDirectExecution(import.meta.url, process.argv[1]);
@@ -307,31 +414,155 @@ if (isDirectRun) {
   const rawPort = process.env.PORT ?? '7000';
   const port = Number(rawPort);
   const persistenceEnabled = process.env.SUBTITLEME_PERSISTENCE === '1';
-  const openSubtitlesOptIn = process.env.OPENSUBTITLES_ENABLED === '1';
-  const openSubtitlesApiKey = (process.env.OPENSUBTITLES_API_KEY ?? '').trim();
-  const openSubtitlesV3OptIn = process.env.OPENSUBTITLES_V3_ENABLED !== '0';
-  const subtitleSyncUrl = (process.env.SUBTITLE_SYNC_URL ?? '').trim();
 
   void (async () => {
+    const mode = resolveServerMode(process.env.SERVER_MODE);
+    const bindHost = resolveBindHost(mode, process.env.BIND_HOST ?? process.env.HOST);
+
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       console.error(
-        `[SubtitleMe Companion] Invalid PORT "${rawPort}". Expected an integer between 1 and 65535.`,
+        `[SubtitleMe] Invalid PORT "${rawPort}". Expected an integer between 1 and 65535.`,
       );
       process.exitCode = 1;
       return;
     }
 
-    const portCheck = await checkPortAvailable(port, '127.0.0.1');
+    const cloudDbConfigured = Boolean(
+      mode === 'cloud' &&
+        (persistenceEnabled ||
+          process.env.PGHOST?.trim() ||
+          process.env.DATABASE_URL?.trim() ||
+          process.env.DATABASE_URL_FILE?.trim()),
+    );
+
+    if (mode === 'cloud' && persistenceEnabled && !cloudDbConfigured) {
+      console.error(
+        '[SubtitleMe] Cloud persistence requires PostgreSQL (PGHOST / DATABASE_URL) and KEK secret configuration.',
+      );
+      process.exitCode = 1;
+      return;
+    }
+
+    let dbPool: PgDatabasePool | undefined;
+    let kekProvider: ReturnType<typeof loadCloudKekProviderFromEnv> | undefined;
+    let cloudProfileService: CloudProfileService | undefined;
+    let cloudCache: GeneratedSubtitleCache | undefined;
+    let dbHealthy = true;
+    let dbHealthTimer: ReturnType<typeof setInterval> | undefined;
+
+    if (cloudDbConfigured) {
+      kekProvider = loadCloudKekProviderFromEnv(process.env);
+      const cipher = new EnvelopeCipher(kekProvider);
+      dbPool = await PgDatabasePool.create({}, process.env);
+      const connected = await dbPool.ping();
+      if (!connected) {
+        await dbPool.close().catch(() => {});
+        kekProvider.zeroize();
+        throw new Error('PostgreSQL ping failed on cloud startup.');
+      }
+      const runner = new PgMigrationRunner(dbPool, CLOUD_MIGRATIONS);
+      const migResult = await runner.migrateUp();
+      console.log(
+        `[SubtitleMe] Cloud PostgreSQL migrations up to v${migResult.currentVersion} (${migResult.appliedVersions.length} newly applied).`,
+      );
+
+      cloudCache = new GeneratedSubtitleCache();
+      const repos = createPgCloudRepositories(dbPool);
+      cloudProfileService = new CloudProfileService({
+        repositories: repos,
+        cipher,
+        cache: cloudCache,
+        ...(process.env.CLOUD_OWNER_EMAIL ? { ownerEmail: process.env.CLOUD_OWNER_EMAIL } : {}),
+        ...(process.env.CLOUD_OWNER_NAME ? { ownerDisplayName: process.env.CLOUD_OWNER_NAME } : {}),
+      });
+
+      if (process.env.CLOUD_ROTATE_KEK_ON_BOOT === '1') {
+        const rot = await cloudProfileService.rotateAllStoredCredentials();
+        console.log(
+          `[SubtitleMe] Cloud KEK rotation completed: activeKeyId=${rot.activeKeyId} rotated=${rot.rotatedCount} alreadyCurrent=${rot.alreadyCurrentCount}`,
+        );
+      }
+
+      dbHealthTimer = setInterval(() => {
+        void dbPool?.ping().then((ok) => {
+          dbHealthy = ok;
+        });
+      }, 15_000);
+      dbHealthTimer.unref?.();
+    }
+
+    const readSecret = (fileEnvName: string, valueEnvName: string, dockerSecretName: string) =>
+      resolveSecretFromFileOrEnv({
+        fileEnvName,
+        valueEnvName,
+        ...(mode === 'cloud' ? { defaultSecretFilePath: `/run/secrets/${dockerSecretName}` } : {}),
+      });
+
+    const openSubtitlesOptIn = process.env.OPENSUBTITLES_ENABLED === '1';
+    const openSubtitlesApiKey = readSecret(
+      'OPENSUBTITLES_API_KEY_FILE',
+      'OPENSUBTITLES_API_KEY',
+      'opensubtitles_api_key',
+    );
+    const openSubtitlesBearerToken = readSecret(
+      'OPENSUBTITLES_BEARER_TOKEN_FILE',
+      'OPENSUBTITLES_BEARER_TOKEN',
+      'opensubtitles_bearer_token',
+    );
+    const openSubtitlesV3OptIn = process.env.OPENSUBTITLES_V3_ENABLED !== '0';
+    const subdlOptIn = process.env.SUBDL_ENABLED === '1';
+    const subdlApiKey = readSecret('SUBDL_API_KEY_FILE', 'SUBDL_API_KEY', 'subdl_api_key');
+    const subtitleSyncUrl = readSecret(
+      'SUBTITLE_SYNC_URL_FILE',
+      'SUBTITLE_SYNC_URL',
+      'subtitle_sync_url',
+    );
+    const cloudBorderSecret =
+      mode === 'cloud'
+        ? resolveSecretFromFileOrEnv({
+            fileEnvName: 'CLOUD_ADMIN_BORDER_SECRET_FILE',
+            valueEnvName: 'CLOUD_ADMIN_BORDER_SECRET',
+            defaultSecretFilePath: '/run/secrets/cloud_admin_border_secret',
+          })
+        : '';
+
+    const portCheck = await checkPortAvailable(port, bindHost, mode);
     if (!portCheck.available) {
-      console.error(`[SubtitleMe Companion] ${portCheck.reason}`);
+      console.error(`[SubtitleMe] ${portCheck.reason}`);
       process.exitCode = 1;
       return;
     }
 
     const running = await startStremioAddonServer({
+      mode,
+      host: bindHost,
       port,
+      ...(cloudCache !== undefined ? { cache: cloudCache } : {}),
+      ...(cloudProfileService !== undefined
+        ? {
+            cloudProfileService,
+            readinessCheck: () =>
+              dbHealthy
+                ? { ok: true }
+                : { ok: false, reason: 'PostgreSQL connection unavailable.' },
+            onClose: async () => {
+              if (dbHealthTimer) clearInterval(dbHealthTimer);
+              await dbPool?.close();
+              kekProvider?.zeroize();
+            },
+          }
+        : {}),
+      ...(mode === 'cloud'
+        ? {
+            ...(process.env.PUBLIC_BASE_URL !== undefined
+              ? { publicBaseUrl: process.env.PUBLIC_BASE_URL }
+              : {}),
+            allowInsecureLocalPublicUrl: process.env.ALLOW_INSECURE_LOCAL_PUBLIC_URL === '1',
+            ...(cloudBorderSecret ? { cloudAdminBorderSecret: cloudBorderSecret } : {}),
+          }
+        : {}),
       persistenceOptions: {
-        enabled: persistenceEnabled,
+        enabled: mode === 'companion' && persistenceEnabled,
         ...(process.env.SUBTITLEME_DATA_DIR ? { dataDir: process.env.SUBTITLEME_DATA_DIR } : {}),
       },
       ...(openSubtitlesOptIn && openSubtitlesApiKey.length > 0
@@ -339,9 +570,7 @@ if (isDirectRun) {
             openSubtitlesOptions: {
               enabled: true,
               apiKey: openSubtitlesApiKey,
-              ...(process.env.OPENSUBTITLES_BEARER_TOKEN
-                ? { bearerToken: process.env.OPENSUBTITLES_BEARER_TOKEN }
-                : {}),
+              ...(openSubtitlesBearerToken ? { bearerToken: openSubtitlesBearerToken } : {}),
             },
           }
         : {}),
@@ -349,6 +578,14 @@ if (isDirectRun) {
         ? {
             openSubtitlesV3Options: {
               enabled: true,
+            },
+          }
+        : {}),
+      ...(subdlOptIn && subdlApiKey.length > 0
+        ? {
+            subdlOptions: {
+              enabled: true,
+              apiKey: subdlApiKey,
             },
           }
         : {}),
@@ -362,29 +599,38 @@ if (isDirectRun) {
         : {}),
       onSubtitleRequest: ({ type, id, returnedCount }) => {
         console.log(
-          `[SubtitleMe] Stremio subtitle query: type=${type} id=${id} -> ${returnedCount} track(s)`,
+          `[SubtitleMe] Stremio subtitle query: type=${redactSensitiveData(type)} id=${redactSensitiveData(id)} -> ${returnedCount} track(s)`,
         );
       },
     });
 
     attachGracefulShutdown(running, (signal) => {
-      console.log(`[SubtitleMe Companion] Graceful shutdown completed (${signal}).`);
+      console.log(`[SubtitleMe] Graceful shutdown completed (${signal}).`);
     });
 
     console.log(
-      `SubtitleMe Stremio Addon + Local Companion listening at ${running.baseUrl} (PID ${process.pid})`,
+      `SubtitleMe Stremio Addon (${mode}) listening at http://${running.host}:${running.port} -> ${running.baseUrl} (PID ${process.pid})`,
     );
-    console.log(`Configure UI: ${running.baseUrl}/configure`);
     console.log(`Manifest URL: ${running.baseUrl}/manifest.json`);
+    if (mode === 'companion') {
+      console.log(`Configure UI: ${running.baseUrl}/configure`);
+      console.log(
+        `Local Persistence: ${running.persistence.isEnabled() ? `ENABLED (${running.persistence.getDataDir()})` : 'DISABLED (memory-only; set SUBTITLEME_PERSISTENCE=1 or enable in /configure)'}`,
+      );
+    } else {
+      console.log(
+        `Cloud Admin Guard: ${cloudBorderSecret ? 'BORDER_PROTECTED (/configure requires reverse-proxy auth)' : 'DISABLED (fail-closed 403 on /configure)'}`,
+      );
+      console.log(
+        `Cloud Persistence: ${cloudProfileService ? 'POSTGRESQL + AES-256-GCM ENVELOPE ENCRYPTION' : 'DISABLED (ephemeral stateless cloud mode)'}`,
+      );
+    }
     console.log(
-      `Local Persistence: ${running.persistence.isEnabled() ? `ENABLED (${running.persistence.getDataDir()})` : 'DISABLED (memory-only; set SUBTITLEME_PERSISTENCE=1 or enable in /configure)'}`,
-    );
-    console.log(
-      `OpenSubtitles Opt-In: v1=${openSubtitlesOptIn && openSubtitlesApiKey.length > 0 ? 'ENABLED' : 'DISABLED'}, v3=${openSubtitlesV3OptIn ? 'ENABLED' : 'DISABLED'} (configurable at ${running.baseUrl}/configure)`,
+      `Providers: v3=${openSubtitlesV3OptIn ? 'ENABLED' : 'DISABLED'}, v1=${openSubtitlesOptIn && openSubtitlesApiKey.length > 0 ? 'ENABLED' : 'DISABLED'}, subdl=${subdlOptIn && subdlApiKey.length > 0 ? 'ENABLED' : 'DISABLED'}, sync=${subtitleSyncUrl.length > 0 ? 'ENABLED' : 'DISABLED'}`,
     );
   })().catch((err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`[SubtitleMe Companion] Fatal startup error: ${message}`);
+    const message = redactSensitiveData(err instanceof Error ? err.message : String(err));
+    console.error(`[SubtitleMe] Fatal startup error: ${message}`);
     process.exitCode = 1;
   });
 }

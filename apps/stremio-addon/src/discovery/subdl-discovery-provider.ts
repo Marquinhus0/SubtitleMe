@@ -414,6 +414,43 @@ export class SubdlDiscoveryProvider implements SubtitleDiscoveryProvider {
     }
   }
 
+  public async probeConnection(): Promise<{ ok: boolean; status: number | string }> {
+    if (!this.apiKey) return { ok: false, status: 'MISSING_API_KEY' };
+    try {
+      const probeQuery = buildSortedQueryString([
+        ['api_key', this.apiKey],
+        ['client', 'stremio'],
+        ['imdb_id', 'tt0133093'],
+        ['languages', 'EN'],
+        ['subs_per_page', '1'],
+        ['type', 'movie'],
+      ]);
+      const res = await fetchWithStrictAllowlist(
+        this.fetchFn,
+        `${SUBDL_API_BASE_URL}/subtitles?${probeQuery}`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': this.userAgent,
+          },
+        },
+        {
+          timeoutMs: this.timeoutMs,
+          allowedHosts: SUBDL_API_ALLOWED_HOSTS,
+        },
+      );
+      if (!res.ok) return { ok: false, status: res.status };
+      const json = (await res.json().catch(() => null)) as { status?: unknown; error?: unknown } | null;
+      if (json && json.status === false) {
+        return { ok: false, status: 'AUTH_ERROR' };
+      }
+      return { ok: true, status: res.status };
+    } catch {
+      return { ok: false, status: 'NETWORK_ERROR' };
+    }
+  }
+
   private setStatus(
     code: 'ok' | SubdlErrorCode,
     extra?: { retryAfterSeconds?: number; message?: string },
