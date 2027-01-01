@@ -527,7 +527,7 @@ describe('Sprint 32.4 — End-to-End KEK Operational Rotation & Diagnostic Log S
 
   it('preserves operational diagnostic context in logs while redacting tokens, URIs, and secrets', () => {
     const rawDiag =
-      'HTTP GET /u/st_TestTokenAbCdEf123456/subtitles/movie/tt0133093.json timed out (SQLSTATE 57014 ECONNREFUSED postgresql://subtitleme:pgpass999@postgres:5432/subtitleme?api_key=subdlSecretKey)';
+      'HTTP GET /u/st_TestTokenAbCdEf123456/subtitles/movie/tt0133093.json and /generated/a1b2c3d4e5f60718293a4b5c6d7e8f90.vtt /generated/deadbeefcafebabe12345678.srt /generated/00112233445566778899aabb.ass timed out (SQLSTATE 57014 ECONNREFUSED postgresql://subtitleme:pgpass999@postgres:5432/subtitleme?api_key=subdlSecretKey)';
     const clean = redactSensitiveData(rawDiag);
 
     // Preserves operational diagnostics
@@ -536,12 +536,29 @@ describe('Sprint 32.4 — End-to-End KEK Operational Rotation & Diagnostic Log S
     expect(clean).toContain('SQLSTATE 57014 ECONNREFUSED');
     expect(clean).toContain('postgres:5432/subtitleme');
 
-    // Redacts all secrets & tokens
+    // Redacts all secrets & tokens (including /generated/:token.(vtt|srt|ass))
     expect(clean).not.toContain('st_TestTokenAbCdEf123456');
+    expect(clean).not.toContain('a1b2c3d4e5f60718293a4b5c6d7e8f90');
+    expect(clean).not.toContain('deadbeefcafebabe12345678');
+    expect(clean).not.toContain('00112233445566778899aabb');
     expect(clean).not.toContain('pgpass999');
     expect(clean).not.toContain('subdlSecretKey');
     expect(clean).toContain('/u/[REDACTED_PROFILE_TOKEN]/subtitles/');
+    expect(clean).toContain('/generated/[REDACTED_GENERATED_TOKEN].vtt');
+    expect(clean).toContain('/generated/[REDACTED_GENERATED_TOKEN].srt');
+    expect(clean).toContain('/generated/[REDACTED_GENERATED_TOKEN].ass');
     expect(clean).toContain('postgresql://[REDACTED]@postgres:5432/subtitleme');
+  });
+
+  it('uses Caddy multi_regexp cumulatively for /u/, /generated/, and query secrets and single-quotes bcrypt hash in .env.example', () => {
+    const caddyfile = readFileSync(resolve(process.cwd(), 'deploy/caddy/Caddyfile'), 'utf8');
+    expect(caddyfile).toContain('request>uri multi_regexp');
+    expect(caddyfile).toContain('[REDACTED_PROFILE_TOKEN]');
+    expect(caddyfile).toContain('[REDACTED_GENERATED_TOKEN]');
+    expect(caddyfile).toContain('(?:api_key|apiKey|subdlApiKey|bearerToken|token|secret|password|kek)');
+
+    const envExample = readFileSync(resolve(process.cwd(), '.env.example'), 'utf8');
+    expect(envExample).toMatch(/^CADDY_ADMIN_PASSWORD_HASH='\$2a\$14\$[^']+'$/m);
   });
 
   it('matches multi-segment /u/:token/subtitles/* routes in Caddyfile and enforces 401 on invalid tokens in Node', async () => {

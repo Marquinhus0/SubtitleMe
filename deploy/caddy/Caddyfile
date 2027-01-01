@@ -17,12 +17,16 @@
 	request_header -X-SubtitleMe-Border-Auth
 	request_header -Referer
 
-	# Redact Stremio profile tokens (/u/<token>), query secrets, and strip sensitive headers from access logs
+	# Redact Stremio profile tokens (/u/<token>), opaque generated track tokens (/generated/<token>.<ext>),
+	# and query secrets cumulatively via multi_regexp, and strip sensitive headers from access logs.
 	log {
 		format filter {
 			fields {
-				request>uri regexp "(/u/)[^/?#]+" "/u/[REDACTED_PROFILE_TOKEN]"
-				request>uri regexp "([?&](?:api_key|apiKey|subdlApiKey|bearerToken|token|secret|password|kek)=)[^&#]+" "${1}[REDACTED]"
+				request>uri multi_regexp {
+					regexp "(/u/)[^/?#]+" "/u/[REDACTED_PROFILE_TOKEN]"
+					regexp "(/generated/)[^/?#]+(\.(?:vtt|srt|ass))" "${1}[REDACTED_GENERATED_TOKEN]${2}"
+					regexp "([?&](?:api_key|apiKey|subdlApiKey|bearerToken|token|secret|password|kek)=)[^&#]+" "${1}[REDACTED]"
+				}
 				request>headers>Referer delete
 				request>headers>Authorization delete
 				request>headers>Cookie delete

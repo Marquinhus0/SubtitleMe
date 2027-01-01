@@ -676,14 +676,7 @@ export class CloudProfileService {
     profileId: string,
     label?: string,
   ): Promise<IssuedProfileToken | null> {
-    const profile = await this.repos.profiles.findByIdForUser(userId, profileId);
-    if (!profile) {
-      throw new Error('Profile not found.');
-    }
-    const existing = await this.repos.tokens.listByProfile(userId, profileId);
-    const hasActive = existing.some((t) => t.revokedAt === null);
-    if (hasActive) return null;
-    return this.repos.tokens.createToken({
+    return this.repos.tokens.createInitialTokenIfNoneActive({
       userId,
       profileId,
       ...(label !== undefined ? { label } : {}),

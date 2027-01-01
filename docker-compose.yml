@@ -62,6 +62,8 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       CLOUD_KEK_FILE: /run/secrets/subtitleme_kek
       CLOUD_KEK_ID: ${CLOUD_KEK_ID:-kek-v1}
+      CLOUD_RETIRED_KEKS_FILE: ${CLOUD_RETIRED_KEKS_FILE:-}
+      CLOUD_ROTATE_KEK_ON_BOOT: ${CLOUD_ROTATE_KEK_ON_BOOT:-0}
       CLOUD_OWNER_EMAIL: ${CLOUD_OWNER_EMAIL:-owner@subtitleme.local}
       CLOUD_OWNER_NAME: ${CLOUD_OWNER_NAME:-Owner}
       OPENSUBTITLES_V3_ENABLED: ${OPENSUBTITLES_V3_ENABLED:-1}

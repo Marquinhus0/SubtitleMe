@@ -111,4 +111,4 @@ jobs:
         if: always()
         run: |
           docker compose down -v --remove-orphans || true
-          sudo rm -f .env deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek
+          sudo rm -f .env deploy/secrets/cloud_admin_border_secret deploy/secrets/postgres_password deploy/secrets/subtitleme_kek deploy/secrets/subtitleme_retired_keks

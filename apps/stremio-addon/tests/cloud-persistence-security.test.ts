@@ -252,12 +252,12 @@ describe('Sprint 32.2 — PostgreSQL Pool, Migrations & Repositories', () => {
     const runner = new PgMigrationRunner(db, CLOUD_MIGRATIONS);
 
     const first = await runner.migrateUp();
-    expect(first.appliedVersions).toEqual([1]);
-    expect(first.currentVersion).toBe(1);
+    expect(first.appliedVersions).toEqual([1, 2]);
+    expect(first.currentVersion).toBe(2);
 
     const second = await runner.migrateUp();
     expect(second.appliedVersions).toEqual([]);
-    expect(second.currentVersion).toBe(1);
+    expect(second.currentVersion).toBe(2);
 
     // Checksum mismatch detection
     const initialMigration = CLOUD_MIGRATIONS[0];
@@ -270,7 +270,7 @@ describe('Sprint 32.2 — PostgreSQL Pool, Migrations & Repositories', () => {
 
     // Reversible down migration
     const rolledBack = await runner.rollbackTo(0);
-    expect(rolledBack.rolledBackVersions).toEqual([1]);
+    expect(rolledBack.rolledBackVersions).toEqual([2, 1]);
     expect(rolledBack.currentVersion).toBe(0);
     expect(db.inspectTables().hasUsersTable).toBe(false);
   });

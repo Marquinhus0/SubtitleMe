@@ -75,6 +75,7 @@ interface SchemaState {
   hasProfileSettingsTable: boolean;
   hasProviderCredentialsTable: boolean;
   hasProfileTokensTable: boolean;
+  hasCompositeUserProfileFks: boolean;
   migrations: MigrationRow[];
   users: UserRow[];
   profiles: ProfileRow[];
@@ -129,6 +130,7 @@ export class InMemoryPostgresExecutor implements SqlExecutor {
     hasProfileSettingsTable: false,
     hasProviderCredentialsTable: false,
     hasProfileTokensTable: false,
+    hasCompositeUserProfileFks: false,
     migrations: [],
     users: [],
     profiles: [],
@@ -224,6 +226,24 @@ export class InMemoryPostgresExecutor implements SqlExecutor {
       st.hasProfileSettingsTable = true;
       st.hasProviderCredentialsTable = true;
       st.hasProfileTokensTable = true;
+      return ok([]);
+    }
+
+    // DDL: migration 002 composite FKs up
+    if (
+      sql.includes('ADD CONSTRAINT uq_profiles_id_user_id') &&
+      sql.includes('ADD CONSTRAINT fk_provider_credentials_profile_user')
+    ) {
+      st.hasCompositeUserProfileFks = true;
+      return ok([]);
+    }
+
+    // DDL: migration 002 composite FKs down
+    if (
+      sql.includes('DROP CONSTRAINT IF EXISTS fk_profile_tokens_profile_user') &&
+      sql.includes('DROP CONSTRAINT IF EXISTS uq_profiles_id_user_id')
+    ) {
+      st.hasCompositeUserProfileFks = false;
       return ok([]);
     }
 
@@ -328,6 +348,19 @@ export class InMemoryPostgresExecutor implements SqlExecutor {
           .filter((p) => p.id === String(params[0]) && p.user_id === String(params[1]))
           .map((p) => ({ id: p.id })),
       );
+    }
+    if (
+      sql.startsWith(
+        'SELECT id FROM profile_tokens WHERE user_id = $1 AND profile_id = $2 AND revoked_at IS NULL LIMIT 1',
+      )
+    ) {
+      const hit = st.profileTokens.find(
+        (t) =>
+          t.user_id === String(params[0]) &&
+          t.profile_id === String(params[1]) &&
+          t.revoked_at === null,
+      );
+      return ok(hit ? [{ id: hit.id }] : []);
     }
     if (sql.startsWith('UPDATE profiles SET is_default = FALSE')) {
       const userId = String(params[0]);
@@ -500,10 +533,22 @@ export class InMemoryPostgresExecutor implements SqlExecutor {
         authTag,
       ] = params;
       const now = new Date();
+      if (
+        st.hasCompositeUserProfileFks &&
+        !st.profiles.some((p) => p.id === String(profileId) && p.user_id === String(userId))
+      ) {
+        throw new DatabaseExecutionError(
+          'foreign key violation fk_provider_credentials_profile_user',
+          '23503',
+        );
+      }
       const existing = st.providerCredentials.find(
         (c) => c.profile_id === String(profileId) && c.provider === String(provider),
       );
       if (existing) {
+        if (existing.user_id !== String(userId)) {
+          return ok([]);
+        }
         existing.enabled = Boolean(enabled);
         existing.envelope_version = envelopeVersion !== null ? Number(envelopeVersion) : null;
         existing.key_id = keyId !== null ? String(keyId) : null;
@@ -682,7 +727,18 @@ export class InMemoryPostgresExecutor implements SqlExecutor {
       );
     }
     if (sql.startsWith('INSERT INTO profile_tokens (id, user_id, profile_id, token_hash, token_hint, label)')) {
+      const userId = String(params[1]);
+      const profileId = String(params[2]);
       const tokenHash = String(params[3]);
+      if (
+        st.hasCompositeUserProfileFks &&
+        !st.profiles.some((p) => p.id === profileId && p.user_id === userId)
+      ) {
+        throw new DatabaseExecutionError(
+          'foreign key violation fk_profile_tokens_profile_user',
+          '23503',
+        );
+      }
       if (st.profileTokens.some((t) => t.token_hash === tokenHash)) {
         throw new DatabaseExecutionError('duplicate token_hash', '23505');
       }
@@ -749,11 +805,11 @@ export class InMemoryPostgresExecutor implements SqlExecutor {
       st.profileTokens.push(row);
       return ok([row]);
     }
-    if (sql.includes('FROM profile_tokens t INNER JOIN profiles p ON p.id = t.profile_id INNER JOIN users u ON u.id = t.user_id')) {
+    if (sql.includes('FROM profile_tokens t INNER JOIN profiles p ON p.id = t.profile_id AND p.user_id = t.user_id INNER JOIN users u ON u.id = t.user_id')) {
       const tokenHash = String(params[0]);
       const tok = st.profileTokens.find((t) => t.token_hash === tokenHash && t.revoked_at === null);
       if (!tok) return ok([]);
-      const prof = st.profiles.find((p) => p.id === tok.profile_id);
+      const prof = st.profiles.find((p) => p.id === tok.profile_id && p.user_id === tok.user_id);
       const user = st.users.find((u) => u.id === tok.user_id);
       if (!prof || !user || user.status !== 'active') return ok([]);
       return ok([

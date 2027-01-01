@@ -32,8 +32,20 @@ else
   HTTPS_ORIGIN="https://${HOST_HEADER}:${HTTPS_HOST_PORT}"
 fi
 
+CADDY_ROOT_CA=""
+cleanup_ca() {
+  if [[ -n "$CADDY_ROOT_CA" && -f "$CADDY_ROOT_CA" ]]; then
+    rm -f "$CADDY_ROOT_CA"
+  fi
+}
+trap cleanup_ca EXIT
+
 curl_https() {
-  curl -sk --resolve "${HOST_HEADER}:${HTTPS_HOST_PORT}:127.0.0.1" "$@"
+  if [[ -n "$CADDY_ROOT_CA" && -s "$CADDY_ROOT_CA" ]]; then
+    curl -s --cacert "$CADDY_ROOT_CA" --resolve "${HOST_HEADER}:${HTTPS_HOST_PORT}:127.0.0.1" "$@"
+  else
+    curl -s --resolve "${HOST_HEADER}:${HTTPS_HOST_PORT}:127.0.0.1" "$@"
+  fi
 }
 
 echo "[1/10] Checking Docker Compose syntax and preserved bcrypt hash..."
@@ -68,6 +80,28 @@ for _ in $(seq 1 45); do
 done
 [[ "$PG_HEALTH" == "healthy" ]] || { echo "ERROR: postgres did not become healthy ($PG_HEALTH)" >&2; exit 1; }
 [[ "$ADDON_HEALTH" == "healthy" ]] || { echo "ERROR: addon did not become healthy ($ADDON_HEALTH)" >&2; exit 1; }
+
+CADDY_CA_READY=0
+for _ in $(seq 1 30); do
+  if docker compose exec -T caddy test -s /data/caddy/pki/authorities/local/root.crt >/dev/null 2>&1; then
+    CADDY_ROOT_CA="$(mktemp)"
+    docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > "$CADDY_ROOT_CA"
+    if [[ -s "$CADDY_ROOT_CA" ]]; then
+      CADDY_CA_READY=1
+      break
+    fi
+  fi
+  sleep 1
+done
+[[ "$CADDY_CA_READY" == "1" ]] || { echo "ERROR: Failed to export Caddy internal root CA certificate" >&2; exit 1; }
+
+# Verify TLS fails closed specifically due to certificate verification error (curl exit 60)
+TLS_NEG_CODE=0
+curl -s --resolve "${HOST_HEADER}:${HTTPS_HOST_PORT}:127.0.0.1" -o /dev/null "${HTTPS_ORIGIN}/health" || TLS_NEG_CODE=$?
+if [[ "$TLS_NEG_CODE" -ne 60 ]]; then
+  echo "ERROR: Expected curl without --cacert to fail with SSL peer cert error (exit 60), got exit $TLS_NEG_CODE" >&2
+  exit 1
+fi
 
 CADDY_READY=0
 for _ in $(seq 1 30); do
@@ -113,6 +147,18 @@ for (const p of secrets) {
 console.log('OK: all 3 Docker Secrets readable by node and not world-readable.');
 "
 
+# Confirm runtime image contains ZERO devDependencies (R329-05)
+docker compose exec -T addon node -e "
+const fs = require('node:fs');
+for (const pkg of ['vitest', 'eslint', 'typescript']) {
+  if (fs.existsSync('/app/node_modules/' + pkg)) {
+    console.error('ERROR: devDependency leaked into runtime container:', pkg);
+    process.exit(1);
+  }
+}
+console.log('OK: zero devDependencies present in /app/node_modules.');
+"
+
 echo "[6/10] Verifying PostgreSQL 17 isolation, migrations & schema..."
 PG_PORT_MAP="$(docker compose port postgres 5432 2>/dev/null || true)"
 PG_INSPECT_PORTS="$(docker inspect --format='{{json .NetworkSettings.Ports}}' "$(docker compose ps -q postgres)")"
@@ -125,7 +171,7 @@ docker compose exec -T postgres pg_isready -U "${PGUSER:-subtitleme}" -d "${PGDA
 docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -c 'SELECT version();'
 docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -c '\dt'
 MIG_VER="$(docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -tAc 'SELECT MAX(version) FROM schema_migrations;' | tr -d '[:space:]')"
-[[ "$MIG_VER" == "1" ]] || { echo "ERROR: Expected schema_migrations version 1, got '$MIG_VER'" >&2; exit 1; }
+[[ "$MIG_VER" == "2" ]] || { echo "ERROR: Expected schema_migrations version 2, got '$MIG_VER'" >&2; exit 1; }
 
 echo "[7/10] Validating HTTPS routes, Basic Auth enforcement, blocked paths & security headers..."
 HTTP_REDIR_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --resolve "${HOST_HEADER}:${HTTP_HOST_PORT}:127.0.0.1" "${HTTP_ORIGIN}/manifest.json")"
@@ -153,7 +199,8 @@ echo "$HEADERS_OUT" | grep -iq 'strict-transport-security:' || { echo "ERROR: Mi
 
 # Verify Caddy matches multi-segment /u/:token/subtitles/* publicly (returning 401 from Node, NOT 401 Basic Auth or 404)
 DUMMY_TOKEN="st_SmokeValidationTokenRedaction123456"
-BAD_MAN_STATUS="$(curl_https -o /dev/null -w '%{http_code}' -H "Referer: https://evil.example/leak-check" "${HTTPS_ORIGIN}/u/${DUMMY_TOKEN}/manifest.json")"
+DUMMY_QUERY_SECRET="CI_QUERY_SECRET_REDACTION_987654"
+BAD_MAN_STATUS="$(curl_https -o /dev/null -w '%{http_code}' -H "Referer: https://evil.example/leak-check" "${HTTPS_ORIGIN}/u/${DUMMY_TOKEN}/manifest.json?api_key=${DUMMY_QUERY_SECRET}")"
 [[ "$BAD_MAN_STATUS" == "401" ]] || { echo "ERROR: invalid /u/:token/manifest.json expected 401, got $BAD_MAN_STATUS" >&2; exit 1; }
 
 BAD_SUB_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/${DUMMY_TOKEN}/subtitles/movie/tt0133093.json")"
@@ -161,6 +208,17 @@ BAD_SUB_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/$
 
 BAD_SERIES_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/${DUMMY_TOKEN}/subtitles/series/tt0944947:1:1.json")"
 [[ "$BAD_SERIES_STATUS" == "401" ]] || { echo "ERROR: invalid /u/:token/subtitles/series/tt0944947:1:1.json expected 401, got $BAD_SERIES_STATUS" >&2; exit 1; }
+
+# Verify /generated/:token.(vtt|srt|ass) opaque track tokens are also redacted in Caddy access logs
+DUMMY_GEN_VTT="a1b2c3d4e5f60718293a4b5c6d7e8f90"
+DUMMY_GEN_SRT="b2c3d4e5f60718293a4b5c6d7e8f9100"
+DUMMY_GEN_ASS="c3d4e5f60718293a4b5c6d7e8f920000"
+for ext_pair in "vtt:${DUMMY_GEN_VTT}" "srt:${DUMMY_GEN_SRT}" "ass:${DUMMY_GEN_ASS}"; do
+  ext="${ext_pair%%:*}"
+  tok="${ext_pair#*:}"
+  GEN_MISS_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/generated/${tok}.${ext}")"
+  [[ "$GEN_MISS_STATUS" == "404" ]] || { echo "ERROR: nonexistent /generated/:token.${ext} expected 404, got $GEN_MISS_STATUS" >&2; exit 1; }
+done
 
 PERSISTED_TOKEN=""
 if [[ -n "${CADDY_TEST_ADMIN_PASSWORD:-}" ]]; then
@@ -228,6 +286,50 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 
+if [[ -n "$PERSISTED_TOKEN" ]]; then
+  echo "[9b/10] Validating operational KEK rotation via deploy/docker-compose.kek-rotation.yml (R329-04)..."
+  # Confirm merged compose config syntax is valid
+  docker compose -f docker-compose.yml -f deploy/docker-compose.kek-rotation.yml config >/dev/null
+
+  OLD_KEK_VALUE="$(sudo cat deploy/secrets/subtitleme_kek 2>/dev/null || cat deploy/secrets/subtitleme_kek)"
+  NEW_KEK_VALUE="$(openssl rand -base64 32 | tr -d '\r\n')"
+  printf '{"kek-v1":"%s"}' "$OLD_KEK_VALUE" > deploy/secrets/subtitleme_retired_keks
+  printf '%s' "$NEW_KEK_VALUE" > deploy/secrets/subtitleme_kek
+  chmod 400 deploy/secrets/subtitleme_retired_keks deploy/secrets/subtitleme_kek
+  if id -u >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
+    sudo chown 1000:1000 deploy/secrets/subtitleme_retired_keks deploy/secrets/subtitleme_kek || true
+  fi
+
+  # Rotate on boot using opt-in override
+  CLOUD_KEK_ID=kek-v2 docker compose -f docker-compose.yml -f deploy/docker-compose.kek-rotation.yml up -d addon
+  ROT_HEALTH="starting"
+  for _ in $(seq 1 30); do
+    ROT_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$(docker compose ps -q addon)" 2>/dev/null || echo starting)"
+    [[ "$ROT_HEALTH" == "healthy" ]] && break
+    sleep 2
+  done
+  [[ "$ROT_HEALTH" == "healthy" ]] || { echo "ERROR: addon did not become healthy during KEK rotation ($ROT_HEALTH)" >&2; exit 1; }
+
+  V2_COUNT="$(docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -tAc "SELECT COUNT(*) FROM provider_credentials WHERE provider = 'subdl' AND key_id = 'kek-v2' AND ciphertext IS NOT NULL;" | tr -d '[:space:]')"
+  V1_COUNT="$(docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -tAc "SELECT COUNT(*) FROM provider_credentials WHERE key_id = 'kek-v1' AND ciphertext IS NOT NULL;" | tr -d '[:space:]')"
+  [[ "$V2_COUNT" == "1" && "$V1_COUNT" == "0" ]] || { echo "ERROR: Expected 1 row on kek-v2 and 0 on kek-v1 after rotation, got v2=$V2_COUNT v1=$V1_COUNT" >&2; exit 1; }
+
+  # Remove retired KEK and boot cleanly with ONLY kek-v2
+  sudo rm -f deploy/secrets/subtitleme_retired_keks 2>/dev/null || rm -f deploy/secrets/subtitleme_retired_keks
+  CLOUD_KEK_ID=kek-v2 docker compose up -d addon
+  V2_ONLY_HEALTH="starting"
+  for _ in $(seq 1 30); do
+    V2_ONLY_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$(docker compose ps -q addon)" 2>/dev/null || echo starting)"
+    [[ "$V2_ONLY_HEALTH" == "healthy" ]] && break
+    sleep 2
+  done
+  [[ "$V2_ONLY_HEALTH" == "healthy" ]] || { echo "ERROR: addon did not become healthy on kek-v2 only ($V2_ONLY_HEALTH)" >&2; exit 1; }
+
+  AFTER_ROT_STATUS="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/u/${PERSISTED_TOKEN}/manifest.json")"
+  [[ "$AFTER_ROT_STATUS" == "200" ]] || { echo "ERROR: Profile token failed after KEK rotation (got $AFTER_ROT_STATUS)" >&2; exit 1; }
+  unset OLD_KEK_VALUE NEW_KEK_VALUE
+fi
+
 echo "[10/10] Scanning container logs for Caddy redaction & zero token/secret leaks..."
 CADDY_LOGS="$(docker compose logs --no-color caddy 2>&1 || true)"
 ALL_LOGS="$(docker compose logs --no-color addon caddy postgres 2>&1 || true)"
@@ -236,12 +338,36 @@ if ! echo "$CADDY_LOGS" | grep -q '\[REDACTED_PROFILE_TOKEN\]'; then
   echo "ERROR: Expected Caddy access logs to contain redacted marker [REDACTED_PROFILE_TOKEN]!" >&2
   exit 1
 fi
+if ! echo "$CADDY_LOGS" | grep -q '\[REDACTED_GENERATED_TOKEN\]\.vtt'; then
+  echo "ERROR: Expected Caddy access logs to contain redacted marker [REDACTED_GENERATED_TOKEN].vtt!" >&2
+  exit 1
+fi
+if ! echo "$CADDY_LOGS" | grep -q '\[REDACTED_GENERATED_TOKEN\]\.srt'; then
+  echo "ERROR: Expected Caddy access logs to contain redacted marker [REDACTED_GENERATED_TOKEN].srt!" >&2
+  exit 1
+fi
+if ! echo "$CADDY_LOGS" | grep -q '\[REDACTED_GENERATED_TOKEN\]\.ass'; then
+  echo "ERROR: Expected Caddy access logs to contain redacted marker [REDACTED_GENERATED_TOKEN].ass!" >&2
+  exit 1
+fi
+if ! echo "$CADDY_LOGS" | grep -q 'api_key=\[REDACTED\]'; then
+  echo "ERROR: Expected Caddy access logs to contain cumulative query secret redaction api_key=[REDACTED]!" >&2
+  exit 1
+fi
 if echo "$ALL_LOGS" | grep -Eq 'st_[A-Za-z0-9_-]{8,}'; then
   echo "ERROR: Unredacted profile token detected in container logs!" >&2
   exit 1
 fi
 if echo "$ALL_LOGS" | grep -q 'SmokeValidationTokenRedaction123456'; then
   echo "ERROR: Raw test token leaked in container logs!" >&2
+  exit 1
+fi
+if echo "$ALL_LOGS" | grep -q 'CI_QUERY_SECRET_REDACTION_987654'; then
+  echo "ERROR: Raw query secret leaked in container logs!" >&2
+  exit 1
+fi
+if echo "$ALL_LOGS" | grep -Eq 'a1b2c3d4e5f60718293a4b5c6d7e8f90|b2c3d4e5f60718293a4b5c6d7e8f9100|c3d4e5f60718293a4b5c6d7e8f920000'; then
+  echo "ERROR: Raw /generated/ track token leaked in container logs!" >&2
   exit 1
 fi
 if echo "$ALL_LOGS" | grep -q 'DUMMY_CI_SUBDL_KEY_NO_REAL_SECRET'; then

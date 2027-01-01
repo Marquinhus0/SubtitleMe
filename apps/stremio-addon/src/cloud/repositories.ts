@@ -179,6 +179,11 @@ export interface ProfileTokenRepository {
     profileId: string;
     label?: string;
   }): Promise<IssuedProfileToken>;
+  createInitialTokenIfNoneActive(input: {
+    userId: string;
+    profileId: string;
+    label?: string;
+  }): Promise<IssuedProfileToken | null>;
   rotateActiveTokens(input: {
     userId: string;
     profileId: string;

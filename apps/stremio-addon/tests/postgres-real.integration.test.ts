@@ -44,8 +44,8 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
 
     const runner = new PgMigrationRunner(pool, CLOUD_MIGRATIONS);
     const first = await runner.migrateUp();
-    expect(first.appliedVersions).toEqual([1]);
-    expect(first.currentVersion).toBe(1);
+    expect(first.appliedVersions).toEqual([1, 2]);
+    expect(first.currentVersion).toBe(2);
 
     // Verify expected indexes exist in pg_indexes
     const idxRes = await pool.query<{ indexname: string }>(
@@ -53,6 +53,7 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
     );
     const idxNames = idxRes.rows.map((r) => r.indexname);
     expect(idxNames).toContain('uq_profiles_default_per_user');
+    expect(idxNames).toContain('uq_profiles_id_user_id');
     expect(idxNames).toContain('idx_profiles_user_id');
     expect(idxNames).toContain('idx_provider_credentials_user_profile');
     expect(idxNames).toContain('idx_profile_tokens_profile_active');
@@ -61,7 +62,7 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
     // Restart against already-migrated schema
     const second = await runner.migrateUp();
     expect(second.appliedVersions).toEqual([]);
-    expect(second.currentVersion).toBe(1);
+    expect(second.currentVersion).toBe(2);
 
     // Checksum mismatch detection
     const baseMig = CLOUD_MIGRATIONS[0];
@@ -307,7 +308,158 @@ describe.skipIf(!REAL_PG_URL)('Sprint 32.4 — Real PostgreSQL 17 Integration Va
     // Clean reversible rollback test
     const runner = new PgMigrationRunner(pool, CLOUD_MIGRATIONS);
     const down = await runner.rollbackTo(0);
-    expect(down.rolledBackVersions).toEqual([1]);
+    expect(down.rolledBackVersions).toEqual([2, 1]);
     expect(down.currentVersion).toBe(0);
+  });
+
+  it('enforces concurrent token safety (R329-02) and composite user/profile FK integrity (R329-03) on real PostgreSQL 17', async () => {
+    const runner = new PgMigrationRunner(pool, CLOUD_MIGRATIONS);
+    await runner.migrateUp();
+    const repos = createPgCloudRepositories(pool);
+
+    const userA = await repos.users.createUser({
+      email: 'r329-a@subtitleme.local',
+      displayName: 'R329 User A',
+      role: 'owner',
+    });
+    const userB = await repos.users.createUser({
+      email: 'r329-b@subtitleme.local',
+      displayName: 'R329 User B',
+      role: 'user',
+    });
+    const profA = await repos.profiles.createProfile({
+      userId: userA.id,
+      name: 'R329-A-Main',
+      isDefault: true,
+    });
+    await repos.profiles.createProfile({
+      userId: userB.id,
+      name: 'R329-B-Main',
+      isDefault: true,
+    });
+
+    // R329-03: Composite FKs reject mismatched (user_id, profile_id) directly in PostgreSQL
+    await expect(
+      pool.query(
+        `INSERT INTO provider_credentials (id, user_id, profile_id, provider, enabled)
+         VALUES ($1, $2, $3, 'subdl', FALSE)`,
+        ['r329-cross-cred', userB.id, profA.id],
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      pool.query(
+        `INSERT INTO profile_tokens (id, user_id, profile_id, token_hash, token_hint, label)
+         VALUES ($1, $2, $3, $4, 'st_****', 'forged')`,
+        ['r329-cross-tok', userB.id, profA.id, hashProfileToken('st_ForgedTokenHashCheck123456')],
+      ),
+    ).rejects.toThrow();
+
+    // Cross-user upsert on existing (profile_id, provider) must fail closed without overwriting
+    const kek = randomBytes(32).toString('hex');
+    const cipher = new EnvelopeCipher(
+      new StaticCloudKekProvider({ activeKeyId: 'kek-v1', activeKeyRaw: kek }),
+    );
+    const validEnv = cipher.encryptSecret('{"apiKey":"owner_orig"}', {
+      userId: userA.id,
+      profileId: profA.id,
+      provider: 'subdl',
+    });
+    await repos.credentials.upsertEncryptedCredential({
+      userId: userA.id,
+      profileId: profA.id,
+      provider: 'subdl',
+      enabled: true,
+      envelope: validEnv,
+    });
+    await expect(
+      repos.credentials.upsertEncryptedCredential({
+        userId: userB.id,
+        profileId: profA.id,
+        provider: 'subdl',
+        enabled: true,
+        envelope: validEnv,
+      }),
+    ).rejects.toThrow();
+
+    // R329-02: Concurrent initial token issuance creates EXACTLY 1 active token
+    const svc = new CloudProfileService({ repositories: repos, cipher });
+    const initialResults = await Promise.all([
+      svc.issueInitialTokenIfNoneActiveForUser(userA.id, profA.id, 'init-1'),
+      svc.issueInitialTokenIfNoneActiveForUser(userA.id, profA.id, 'init-2'),
+      svc.issueInitialTokenIfNoneActiveForUser(userA.id, profA.id, 'init-3'),
+    ]);
+    expect(initialResults.filter((r) => r !== null)).toHaveLength(1);
+    const tokensAfterInit = await repos.tokens.listByProfile(userA.id, profA.id);
+    expect(tokensAfterInit.filter((t) => t.revokedAt === null)).toHaveLength(1);
+
+    // R329-02: Concurrent rotations serialize on FOR UPDATE and leave EXACTLY 1 active token
+    const rotated = await Promise.all([
+      svc.rotateProfileTokenForUser(userA.id, profA.id, 'rot-1'),
+      svc.rotateProfileTokenForUser(userA.id, profA.id, 'rot-2'),
+      svc.rotateProfileTokenForUser(userA.id, profA.id, 'rot-3'),
+    ]);
+    expect(rotated).toHaveLength(3);
+    const tokensAfterRot = await repos.tokens.listByProfile(userA.id, profA.id);
+    const activeAfterRot = tokensAfterRot.filter((t) => t.revokedAt === null);
+    expect(activeAfterRot).toHaveLength(1);
+    expect(tokensAfterRot.filter((t) => t.revokedAt !== null)).toHaveLength(3);
+
+    const down = await runner.rollbackTo(0);
+    expect(down.rolledBackVersions).toEqual([2, 1]);
+  });
+
+  it('validates upgrade from migration 001 to 002 and rollback to 001 preserving data on real PostgreSQL 17', async () => {
+    const mig1 = CLOUD_MIGRATIONS[0];
+    const mig2 = CLOUD_MIGRATIONS[1];
+    if (!mig1 || !mig2) throw new Error('Expected migrations 1 and 2');
+
+    const fullRunner = new PgMigrationRunner(pool, CLOUD_MIGRATIONS);
+    await fullRunner.rollbackTo(0).catch(() => {});
+
+    // Apply ONLY migration 001 first
+    const runnerV1 = new PgMigrationRunner(pool, [mig1]);
+    const up1 = await runnerV1.migrateUp();
+    expect(up1.appliedVersions).toEqual([1]);
+    expect(up1.currentVersion).toBe(1);
+
+    const repos = createPgCloudRepositories(pool);
+    const user = await repos.users.createUser({
+      email: 'upgrade001@subtitleme.local',
+      displayName: 'Upgrade User',
+      role: 'owner',
+    });
+    const prof = await repos.profiles.createProfile({
+      userId: user.id,
+      name: 'Upgrade Profile',
+      isDefault: true,
+    });
+    const tok = await repos.tokens.createToken({
+      userId: user.id,
+      profileId: prof.id,
+      label: 'pre-upgrade',
+    });
+
+    // Upgrade 001 -> 002
+    const up2 = await fullRunner.migrateUp();
+    expect(up2.appliedVersions).toEqual([2]);
+    expect(up2.currentVersion).toBe(2);
+
+    // Existing data remains accessible after upgrade
+    expect((await repos.tokens.resolveActiveByPlaintextToken(tok.plaintextToken))?.profileId).toBe(
+      prof.id,
+    );
+
+    // Rollback 002 -> 001 preserves migration 001 and existing rows
+    const downTo1 = await fullRunner.rollbackTo(1);
+    expect(downTo1.rolledBackVersions).toEqual([2]);
+    expect(downTo1.currentVersion).toBe(1);
+    expect((await repos.users.findById(user.id))?.email).toBe('upgrade001@subtitleme.local');
+    expect((await repos.tokens.resolveActiveByPlaintextToken(tok.plaintextToken))?.profileId).toBe(
+      prof.id,
+    );
+
+    // Clean up back to 0
+    await fullRunner.rollbackTo(0);
   });
 });

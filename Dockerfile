@@ -28,12 +28,11 @@ COPY apps/stremio-addon apps/stremio-addon
 
 RUN pnpm --filter @subtitleme/stremio-addon build
 
-# Assemble standalone runtime directory with ZERO workspace:* links or devDependencies
-RUN mkdir -p /app/standalone/dist \
-  && cp apps/stremio-addon/dist/index.mjs /app/standalone/dist/index.mjs \
-  && node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('apps/stremio-addon/package.json','utf8'));const out={name:pkg.name,version:pkg.version,private:true,type:'module',engines:{node:'>=22.0.0'},scripts:{start:'node dist/index.mjs'},dependencies:{'stremio-addon-sdk':pkg.dependencies['stremio-addon-sdk'],'pg':pkg.dependencies['pg']},overrides:{router:{'path-to-regexp':'0.1.13'},'external-editor':{tmp:'0.2.7'}}};fs.writeFileSync('/app/standalone/package.json',JSON.stringify(out,null,2)+'\n');" \
-  && cd /app/standalone \
-  && npm install --omit=dev --no-audit --no-fund --ignore-scripts
+# Assemble standalone runtime directory strictly from pnpm-lock.yaml (offline, zero devDependencies, overrides preserved)
+RUN pnpm --filter @subtitleme/stremio-addon deploy --prod --ignore-scripts --offline /app/standalone \
+  && rm -rf /app/standalone/src /app/standalone/tests /app/standalone/tsconfig.json /app/standalone/vite.config.ts \
+  && mkdir -p /app/standalone/dist \
+  && cp apps/stremio-addon/dist/index.mjs /app/standalone/dist/index.mjs
 
 
 FROM node:22-slim AS runner

@@ -546,7 +546,7 @@ describe('Sprint 32.1 — Cloud Infrastructure Foundation', () => {
     const dockerfile = readFileSync(resolve(process.cwd(), 'Dockerfile'), 'utf-8');
     expect(dockerfile).toContain('FROM node:22-slim AS builder');
     expect(dockerfile).toContain('USER node');
-    expect(dockerfile).toContain('--omit=dev');
+    expect(dockerfile).toContain('deploy --prod --ignore-scripts --offline');
     expect(dockerfile).toContain('/ready');
 
     const compose = readFileSync(resolve(process.cwd(), 'docker-compose.yml'), 'utf-8');

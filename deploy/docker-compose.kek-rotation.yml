@@ -1,0 +1,21 @@
+# Opt-in Docker Compose override for operational KEK rotation (R329-04).
+# Usage:
+#   CLOUD_KEK_ID=kek-v2 docker compose -f docker-compose.yml -f deploy/docker-compose.kek-rotation.yml up -d addon
+#
+# Do NOT keep this override active after confirming all envelopes are migrated to the new KEK.
+# See deploy/secrets/README.md for the full backup -> stage -> rotate -> verify -> retire procedure.
+
+services:
+  addon:
+    environment:
+      CLOUD_RETIRED_KEKS_FILE: /run/secrets/subtitleme_retired_keks
+      CLOUD_ROTATE_KEK_ON_BOOT: "1"
+    secrets:
+      - cloud_admin_border_secret
+      - postgres_password
+      - subtitleme_kek
+      - subtitleme_retired_keks
+
+secrets:
+  subtitleme_retired_keks:
+    file: ./deploy/secrets/subtitleme_retired_keks

@@ -453,8 +453,9 @@ describe('Sprint 32.3 — Token Log Redaction, Referrer-Policy & Caddy Hardening
     const caddy = readFileSync(resolve(__dirname, '../../../deploy/caddy/Caddyfile'), 'utf8');
     expect(caddy).toContain('request_header -Referer');
     expect(caddy).toContain('Referrer-Policy "no-referrer"');
-    expect(caddy).toContain('request>uri regexp');
+    expect(caddy).toContain('request>uri multi_regexp');
     expect(caddy).toContain('REDACTED_PROFILE_TOKEN');
+    expect(caddy).toContain('REDACTED_GENERATED_TOKEN');
   });
 });
 

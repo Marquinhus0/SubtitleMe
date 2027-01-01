@@ -134,6 +134,36 @@ DROP TABLE IF EXISTS profiles;
 DROP TABLE IF EXISTS users;
 `.trim(),
   },
+  {
+    version: 2,
+    name: '002_composite_user_profile_fks',
+    upSql: `
+ALTER TABLE profiles
+  ADD CONSTRAINT uq_profiles_id_user_id UNIQUE (id, user_id);
+
+ALTER TABLE provider_credentials
+  ADD CONSTRAINT fk_provider_credentials_profile_user
+  FOREIGN KEY (profile_id, user_id)
+  REFERENCES profiles(id, user_id)
+  ON DELETE CASCADE;
+
+ALTER TABLE profile_tokens
+  ADD CONSTRAINT fk_profile_tokens_profile_user
+  FOREIGN KEY (profile_id, user_id)
+  REFERENCES profiles(id, user_id)
+  ON DELETE CASCADE;
+`.trim(),
+    downSql: `
+ALTER TABLE profile_tokens
+  DROP CONSTRAINT IF EXISTS fk_profile_tokens_profile_user;
+
+ALTER TABLE provider_credentials
+  DROP CONSTRAINT IF EXISTS fk_provider_credentials_profile_user;
+
+ALTER TABLE profiles
+  DROP CONSTRAINT IF EXISTS uq_profiles_id_user_id;
+`.trim(),
+  },
 ];
 
 const SCHEMA_MIGRATIONS_DDL = `

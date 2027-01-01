@@ -464,6 +464,7 @@ class PgProviderCredentialRepository implements ProviderCredentialRepository {
          iv = EXCLUDED.iv,
          auth_tag = EXCLUDED.auth_tag,
          updated_at = NOW()
+       WHERE provider_credentials.user_id = EXCLUDED.user_id
        RETURNING id, user_id, profile_id, provider, enabled,
                  envelope_version, key_id, encrypted_dek, dek_iv, dek_tag, ciphertext, iv, auth_tag,
                  created_at, updated_at`,
@@ -678,6 +679,51 @@ class PgProfileTokenRepository implements ProfileTokenRepository {
     };
   }
 
+  public async createInitialTokenIfNoneActive(input: {
+    userId: string;
+    profileId: string;
+    label?: string;
+  }): Promise<IssuedProfileToken | null> {
+    const plaintextToken = generateOpaqueProfileToken();
+    const tokenHash = hashProfileToken(plaintextToken);
+    const tokenHint = buildProfileTokenHint(plaintextToken);
+    const id = randomUUID();
+    const label = input.label?.trim().slice(0, 64) || 'stremio';
+
+    return this.db.transaction(async (tx) => {
+      // Serialize concurrent initial token issuance per profile on the parent row.
+      const locked = await tx.query(
+        'SELECT id FROM profiles WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [input.profileId, input.userId],
+      );
+      if (locked.rows.length === 0) {
+        throw new Error('Profile not found.');
+      }
+
+      const active = await tx.query(
+        `SELECT id FROM profile_tokens
+         WHERE user_id = $1 AND profile_id = $2 AND revoked_at IS NULL
+         LIMIT 1`,
+        [input.userId, input.profileId],
+      );
+      if (active.rows.length > 0) {
+        return null;
+      }
+
+      const inserted = await tx.query(
+        `INSERT INTO profile_tokens (id, user_id, profile_id, token_hash, token_hint, label)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, user_id, profile_id, token_hint, label, created_at, last_used_at, revoked_at, rotated_from_token_id`,
+        [id, input.userId, input.profileId, tokenHash, tokenHint, label],
+      );
+
+      return {
+        token: mapProfileTokenRow(requireFirstRow(inserted.rows, 'INSERT initial profile_tokens')),
+        plaintextToken,
+      };
+    });
+  }
+
   public async rotateActiveTokens(input: {
     userId: string;
     profileId: string;
@@ -691,6 +737,15 @@ class PgProfileTokenRepository implements ProfileTokenRepository {
     const label = input.label?.trim().slice(0, 64) || 'stremio';
 
     return this.db.transaction(async (tx) => {
+      // Serialize concurrent rotations on the parent profile row so stale tokens cannot remain active.
+      const locked = await tx.query(
+        'SELECT id FROM profiles WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [input.profileId, input.userId],
+      );
+      if (locked.rows.length === 0) {
+        throw new Error('Profile not found.');
+      }
+
       let rotatedFromId: string | null = null;
       if (input.tokenIdToRotate) {
         const rev = await tx.query(
@@ -768,7 +823,7 @@ class PgProfileTokenRepository implements ProfileTokenRepository {
               p.name AS profile_name,
               u.role AS user_role
        FROM profile_tokens t
-       INNER JOIN profiles p ON p.id = t.profile_id
+       INNER JOIN profiles p ON p.id = t.profile_id AND p.user_id = t.user_id
        INNER JOIN users u ON u.id = t.user_id
        WHERE t.token_hash = $1
          AND t.revoked_at IS NULL
