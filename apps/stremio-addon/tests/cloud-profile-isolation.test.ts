@@ -552,8 +552,8 @@ describe('Sprint 32.2 — Multi-Profile Isolation, Tokens & SubDL BYOK UI', () =
     expect(caddy).toContain('/u/*/subtitles/*');
     expect(caddy).toContain('/companion/profiles');
 
-    // Dockerfile deploys production dependencies deterministically from pnpm-lock.yaml without dev tools in runner
-    expect(dockerfile).toContain('pnpm --filter @subtitleme/stremio-addon deploy --prod --ignore-scripts --offline');
+    // Dockerfile installs production dependencies strictly from pnpm-lock.yaml without dev tools in runner
+    expect(dockerfile).toContain('pnpm install --filter @subtitleme/stremio-addon... --prod --frozen-lockfile --ignore-scripts');
     expect(dockerfile).toContain('USER node');
   });
 });

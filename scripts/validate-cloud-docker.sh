@@ -95,14 +95,7 @@ for _ in $(seq 1 30); do
 done
 [[ "$CADDY_CA_READY" == "1" ]] || { echo "ERROR: Failed to export Caddy internal root CA certificate" >&2; exit 1; }
 
-# Verify TLS fails closed specifically due to certificate verification error (curl exit 60)
-TLS_NEG_CODE=0
-curl -s --resolve "${HOST_HEADER}:${HTTPS_HOST_PORT}:127.0.0.1" -o /dev/null "${HTTPS_ORIGIN}/health" || TLS_NEG_CODE=$?
-if [[ "$TLS_NEG_CODE" -ne 60 ]]; then
-  echo "ERROR: Expected curl without --cacert to fail with SSL peer cert error (exit 60), got exit $TLS_NEG_CODE" >&2
-  exit 1
-fi
-
+# Sequence (R329-10): confirm HTTPS is healthy WITH --cacert BEFORE running negative cert rejection test
 CADDY_READY=0
 for _ in $(seq 1 30); do
   CODE="$(curl_https -o /dev/null -w '%{http_code}' "${HTTPS_ORIGIN}/health" || true)"
@@ -113,6 +106,14 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [[ "$CADDY_READY" == "1" ]] || { echo "ERROR: Caddy HTTPS endpoint did not become ready on ${HTTPS_ORIGIN}/health" >&2; exit 1; }
+
+# Verify TLS fails closed specifically due to certificate verification error (curl exit 60, never -k)
+TLS_NEG_CODE=0
+curl -s --resolve "${HOST_HEADER}:${HTTPS_HOST_PORT}:127.0.0.1" -o /dev/null "${HTTPS_ORIGIN}/health" || TLS_NEG_CODE=$?
+if [[ "$TLS_NEG_CODE" -ne 60 ]]; then
+  echo "ERROR: Expected curl without --cacert to fail with SSL peer cert error (exit 60), got exit $TLS_NEG_CODE" >&2
+  exit 1
+fi
 
 echo "[5/10] Validating Caddy configuration & container hardening invariants..."
 docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile
@@ -147,16 +148,28 @@ for (const p of secrets) {
 console.log('OK: all 3 Docker Secrets readable by node and not world-readable.');
 "
 
-# Confirm runtime image contains ZERO devDependencies (R329-05)
+# Confirm runtime image contains ZERO devDependencies and preserves security overrides (R329-05 / R329-08)
 docker compose exec -T addon node -e "
 const fs = require('node:fs');
-for (const pkg of ['vitest', 'eslint', 'typescript']) {
-  if (fs.existsSync('/app/node_modules/' + pkg)) {
-    console.error('ERROR: devDependency leaked into runtime container:', pkg);
-    process.exit(1);
+const bases = ['/app/node_modules', '/app/apps/stremio-addon/node_modules'];
+for (const base of bases) {
+  for (const pkg of ['vitest', 'eslint', 'typescript', '@types/pg']) {
+    if (fs.existsSync(base + '/' + pkg)) {
+      console.error('ERROR: devDependency leaked into runtime container:', base + '/' + pkg);
+      process.exit(1);
+    }
   }
 }
-console.log('OK: zero devDependencies present in /app/node_modules.');
+const pnpmEntries = fs.readdirSync('/app/node_modules/.pnpm');
+if (!pnpmEntries.some((e) => e.startsWith('path-to-regexp@0.1.13'))) {
+  console.error('ERROR: missing security override path-to-regexp@0.1.13 in runtime store');
+  process.exit(1);
+}
+if (!pnpmEntries.some((e) => e.startsWith('tmp@0.2.7'))) {
+  console.error('ERROR: missing security override tmp@0.2.7 in runtime store');
+  process.exit(1);
+}
+console.log('OK: zero devDependencies and locked security overrides verified in runtime image.');
 "
 
 echo "[6/10] Verifying PostgreSQL 17 isolation, migrations & schema..."
@@ -287,21 +300,34 @@ for _ in $(seq 1 30); do
 done
 
 if [[ -n "$PERSISTED_TOKEN" ]]; then
-  echo "[9b/10] Validating operational KEK rotation via deploy/docker-compose.kek-rotation.yml (R329-04)..."
+  echo "[9b/10] Validating operational KEK rotation via deploy/docker-compose.kek-rotation.yml (R329-04 / R329-09)..."
   # Confirm merged compose config syntax is valid
   docker compose -f docker-compose.yml -f deploy/docker-compose.kek-rotation.yml config >/dev/null
 
-  OLD_KEK_VALUE="$(sudo cat deploy/secrets/subtitleme_kek 2>/dev/null || cat deploy/secrets/subtitleme_kek)"
-  NEW_KEK_VALUE="$(openssl rand -base64 32 | tr -d '\r\n')"
-  printf '{"kek-v1":"%s"}' "$OLD_KEK_VALUE" > deploy/secrets/subtitleme_retired_keks
-  printf '%s' "$NEW_KEK_VALUE" > deploy/secrets/subtitleme_kek
-  chmod 400 deploy/secrets/subtitleme_retired_keks deploy/secrets/subtitleme_kek
-  if id -u >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
-    sudo chown 1000:1000 deploy/secrets/subtitleme_retired_keks deploy/secrets/subtitleme_kek || true
-  fi
+  write_secret_atomic() {
+    local target="$1"
+    local value="$2"
+    local tmp
+    tmp="$(umask 077 && mktemp "${target}.tmp.XXXXXX")"
+    printf '%s' "$value" > "$tmp"
+    chmod 400 "$tmp"
+    if [[ "$(id -u)" -ne 1000 ]]; then
+      sudo chown 1000:1000 "$tmp"
+      sudo mv -f "$tmp" "$target"
+    else
+      mv -f "$tmp" "$target"
+    fi
+  }
 
-  # Rotate on boot using opt-in override
-  CLOUD_KEK_ID=kek-v2 docker compose -f docker-compose.yml -f deploy/docker-compose.kek-rotation.yml up -d addon
+  OLD_KEK_VALUE="$(if [[ -r deploy/secrets/subtitleme_kek ]]; then cat deploy/secrets/subtitleme_kek; else sudo cat deploy/secrets/subtitleme_kek; fi)"
+  [[ -n "$OLD_KEK_VALUE" ]] || { echo "ERROR: Failed to read existing KEK v1 for rotation" >&2; exit 1; }
+  NEW_KEK_VALUE="$(openssl rand -base64 32 | tr -d '\r\n')"
+
+  write_secret_atomic deploy/secrets/subtitleme_retired_keks "{\"kek-v1\":\"${OLD_KEK_VALUE}\"}"
+  write_secret_atomic deploy/secrets/subtitleme_kek "$NEW_KEK_VALUE"
+
+  # Force container recreation so bind-mounted single-file secret picks up the new inode
+  CLOUD_KEK_ID=kek-v2 docker compose -f docker-compose.yml -f deploy/docker-compose.kek-rotation.yml up -d --force-recreate addon
   ROT_HEALTH="starting"
   for _ in $(seq 1 30); do
     ROT_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$(docker compose ps -q addon)" 2>/dev/null || echo starting)"
@@ -314,9 +340,13 @@ if [[ -n "$PERSISTED_TOKEN" ]]; then
   V1_COUNT="$(docker compose exec -T postgres psql -U "${PGUSER:-subtitleme}" -d "${PGDATABASE:-subtitleme}" -tAc "SELECT COUNT(*) FROM provider_credentials WHERE key_id = 'kek-v1' AND ciphertext IS NOT NULL;" | tr -d '[:space:]')"
   [[ "$V2_COUNT" == "1" && "$V1_COUNT" == "0" ]] || { echo "ERROR: Expected 1 row on kek-v2 and 0 on kek-v1 after rotation, got v2=$V2_COUNT v1=$V1_COUNT" >&2; exit 1; }
 
-  # Remove retired KEK and boot cleanly with ONLY kek-v2
-  sudo rm -f deploy/secrets/subtitleme_retired_keks 2>/dev/null || rm -f deploy/secrets/subtitleme_retired_keks
-  CLOUD_KEK_ID=kek-v2 docker compose up -d addon
+  # Remove retired KEK and force-recreate cleanly with ONLY kek-v2
+  if [[ -w deploy/secrets ]]; then
+    rm -f deploy/secrets/subtitleme_retired_keks
+  else
+    sudo rm -f deploy/secrets/subtitleme_retired_keks
+  fi
+  CLOUD_KEK_ID=kek-v2 docker compose up -d --force-recreate addon
   V2_ONLY_HEALTH="starting"
   for _ in $(seq 1 30); do
     V2_ONLY_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$(docker compose ps -q addon)" 2>/dev/null || echo starting)"

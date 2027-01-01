@@ -28,23 +28,45 @@ COPY apps/stremio-addon apps/stremio-addon
 
 RUN pnpm --filter @subtitleme/stremio-addon build
 
-# Assemble standalone runtime directory strictly from pnpm-lock.yaml (offline, zero devDependencies, overrides preserved)
-RUN pnpm --filter @subtitleme/stremio-addon deploy --prod --ignore-scripts --offline /app/standalone \
-  && rm -rf /app/standalone/src /app/standalone/tests /app/standalone/tsconfig.json /app/standalone/vite.config.ts \
-  && mkdir -p /app/standalone/dist \
-  && cp apps/stremio-addon/dist/index.mjs /app/standalone/dist/index.mjs
+
+# Install strictly locked production runtime dependencies from pnpm-lock.yaml (R329-08).
+# Avoids `pnpm deploy --offline` which requires packument metadata not fetched during
+# `pnpm install --frozen-lockfile` in clean Linux CI builders.
+FROM node:22-slim AS prod-deps
+
+WORKDIR /app
+
+RUN corepack enable
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps/chrome-extension/package.json apps/chrome-extension/package.json
+COPY apps/landing-page/package.json apps/landing-page/package.json
+COPY apps/stremio-addon/package.json apps/stremio-addon/package.json
+COPY packages/shared-types/package.json packages/shared-types/package.json
+COPY packages/subtitle-core/package.json packages/subtitle-core/package.json
+COPY packages/subtitle-parser/package.json packages/subtitle-parser/package.json
+COPY packages/subtitle-renderer/package.json packages/subtitle-renderer/package.json
+COPY packages/subtitle-storage/package.json packages/subtitle-storage/package.json
+COPY packages/subtitle-sync/package.json packages/subtitle-sync/package.json
+
+RUN pnpm install --filter @subtitleme/stremio-addon... --prod --frozen-lockfile --ignore-scripts
 
 
 FROM node:22-slim AS runner
 
-WORKDIR /app
+WORKDIR /app/apps/stremio-addon
 
 ENV NODE_ENV=production \
     SERVER_MODE=cloud \
     BIND_HOST=0.0.0.0 \
     PORT=7000
 
-COPY --from=builder --chown=node:node /app/standalone /app
+COPY --from=prod-deps --chown=node:node /app/package.json /app/package.json
+COPY --from=prod-deps --chown=node:node /app/pnpm-workspace.yaml /app/pnpm-workspace.yaml
+COPY --from=prod-deps --chown=node:node /app/node_modules /app/node_modules
+COPY --from=prod-deps --chown=node:node /app/apps/stremio-addon/package.json /app/apps/stremio-addon/package.json
+COPY --from=prod-deps --chown=node:node /app/apps/stremio-addon/node_modules /app/apps/stremio-addon/node_modules
+COPY --from=builder --chown=node:node /app/apps/stremio-addon/dist/index.mjs /app/apps/stremio-addon/dist/index.mjs
 
 USER node
 
